@@ -55,8 +55,8 @@ export const DOMAIN_CONFIG: Record<DomainMode, DomainDictionary> = {
     photoButtonLabel: "連絡帳や手書きメモの写真を貼る",
     consultedQuestion: "学校へ相談してから",
     consultRecipientPlaceholder: "例：担任の〇〇先生、学年主任の先生",
-    reportButtonTitle: "学校・教育委員会に出せるA4レポートをつくる",
-    reportButtonSub: "これまでのメモを、校長先生や教育委員会・弁護士にそのまま渡せる公式な書面に整えます",
+    reportButtonTitle: "先生や専門窓口に渡せるA4シートをつくる",
+    reportButtonSub: "担任・校長先生に角を立てずに渡せる『やさしい相談シート』と、教育委員会・弁護士向けの『公式レポート』をワンタップで選べます",
     legalFrameworkSummary:
       "いじめ防止対策推進法 第4条（いじめの禁止）・第22条（学校いじめ対策組織）・第23条（通報義務・抱え込み禁止）・第28条（重大事態の調査義務）",
     reportAddressee: "学校長・教頭 殿 ／ 教育委員会 学校指導課 御中",
@@ -104,8 +104,8 @@ export const DOMAIN_CONFIG: Record<DomainMode, DomainDictionary> = {
     photoButtonLabel: "メモやチャット画面の写真を貼る",
     consultedQuestion: "職場の窓口へ相談してから",
     consultRecipientPlaceholder: "例：人事の相談窓口、〇〇部長",
-    reportButtonTitle: "人事・労基署・弁護士に出せるA4レポートをつくる",
-    reportButtonSub: "これまでのメモを、相談窓口や労働基準監督署・弁護士にそのまま渡せる公式な書面に整えます",
+    reportButtonTitle: "社内窓口や専門機関に渡せるA4シートをつくる",
+    reportButtonSub: "社内の相談窓口に穏やかに渡せる『やさしい相談シート』と、労働局・弁護士向けの『公式レポート』をワンタップで選べます",
     legalFrameworkSummary:
       "労働施策総合推進法 第30条の2（パワハラ雇用管理措置義務・不利益取扱い禁止）・男女雇用機会均等法 第11条・労働契約法 第5条（安全配慮義務）",
     reportAddressee: "人事労務統括責任者・コンプライアンス委員長 殿 ／ 労働基準監督署・労働局 御中",
