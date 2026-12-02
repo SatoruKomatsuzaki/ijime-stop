@@ -756,3 +756,38 @@ export async function deletePersonAlias(
   });
   return handleJson(res);
 }
+
+// =====================================================================
+// Read-Only Sample Showcase & Clear-All Production Notebook APIs
+// =====================================================================
+export interface SampleShowcaseBundle {
+  is_sample: boolean;
+  domain_mode: DomainMode;
+  person_aliases: PersonAliasItem[];
+  evidence_records: EvidenceRecord[];
+  organization_reports: OrganizationReport[];
+  risk_summary: StatutoryRiskSummary;
+  chain_verification: ChainVerification;
+}
+
+export async function fetchSampleShowcase(
+  mode: DomainMode
+): Promise<SampleShowcaseBundle> {
+  const res = await fetch(`${API_BASE_URL}/api/samples/showcase?mode=${mode}`, {
+    cache: "no-store",
+  });
+  return handleJson(res);
+}
+
+export async function clearAllMyRecords(): Promise<{
+  cleared: boolean;
+  message: string;
+  deleted_evidence_count: number;
+  deleted_report_count: number;
+  deleted_alias_count: number;
+}> {
+  const res = await authFetch(`${API_BASE_URL}/api/records/clear-all`, {
+    method: "DELETE",
+  });
+  return handleJson(res);
+}

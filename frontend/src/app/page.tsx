@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  BookOpen,
   Briefcase,
   Building2,
   Check,
@@ -13,9 +14,10 @@ import {
   Mic,
   MoreHorizontal,
   PenLine,
-  RotateCcw,
   Settings,
+  Trash2,
   Users,
+  X,
 } from "lucide-react";
 import CamouflageStudyApp from "@/components/CamouflageStudyApp";
 import EvidenceVault from "@/components/EvidenceVault";
@@ -23,12 +25,14 @@ import IijimeLogo from "@/components/IijimeLogo";
 import InactionTracker from "@/components/InactionTracker";
 import LoginScreen from "@/components/LoginScreen";
 import PersonAliasModal from "@/components/PersonAliasModal";
+import SampleShowcaseView from "@/components/SampleShowcaseView";
 import SchoolSettingsModal from "@/components/SchoolSettingsModal";
 import SentryEngine from "@/components/SentryEngine";
 import {
   AuthUser,
   CertifiedOrganization,
   ChainVerification,
+  clearAllMyRecords,
   clearStoredToken,
   EvidenceRecord,
   fetchCurrentUser,
@@ -41,7 +45,6 @@ import {
   getStoredToken,
   OrganizationReport,
   PersonAliasItem,
-  seedDemoData,
   ShareToken,
   StatutoryRiskSummary,
   verifyEvidenceChain,
@@ -70,7 +73,9 @@ export default function HomePage() {
   const [safeOrgs, setSafeOrgs] = useState<CertifiedOrganization[]>([]);
   const [personAliases, setPersonAliases] = useState<PersonAliasItem[]>([]);
 
-  const [seeding, setSeeding] = useState<boolean>(false);
+  const [sampleGuideOpen, setSampleGuideOpen] = useState<boolean>(false);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState<boolean>(false);
+  const [clearingAll, setClearingAll] = useState<boolean>(false);
   const [gentleToast, setGentleToast] = useState<string | null>(null);
 
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -84,6 +89,8 @@ export default function HomePage() {
     setShareTokens([]);
     setSafeOrgs([]);
     setPersonAliases([]);
+    setSampleGuideOpen(false);
+    setClearConfirmOpen(false);
     setMenuOpen(false);
   }, []);
 
@@ -173,15 +180,20 @@ export default function HomePage() {
     return () => document.removeEventListener("mousedown", onClickOutside);
   }, []);
 
-  const handleSeedDemo = async () => {
-    setSeeding(true);
-    setMenuOpen(false);
+  const handleConfirmClearAll = async () => {
+    setClearingAll(true);
     try {
-      await seedDemoData();
+      await clearAllMyRecords();
+      setRecords([]);
+      setOrgReports([]);
+      setPersonAliases([]);
+      setShareTokens([]);
+      setSampleGuideOpen(false);
+      setClearConfirmOpen(false);
       await refreshAllData(mode);
-      showToast("あなたのアカウント内にサンプルデータを読み込みました");
+      showToast("記録をすべて消して、空のノートに戻しました");
     } finally {
-      setSeeding(false);
+      setClearingAll(false);
     }
   };
 
@@ -242,6 +254,57 @@ export default function HomePage() {
           onClose={() => setAliasModalOpen(false)}
           onChanged={() => fetchPersonAliases().then(setPersonAliases)}
         />
+      )}
+
+      {/* Clear-All Production Notebook Confirmation Dialog */}
+      {clearConfirmOpen && (
+        <div
+          data-testid="clear-all-confirm-modal"
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-white border border-[#E2EAE8] shadow-xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <h2 className="text-base sm:text-lg font-bold text-[#334155]">
+                自分の記録をすべて空にしますか？
+              </h2>
+              <button
+                type="button"
+                onClick={() => setClearConfirmOpen(false)}
+                aria-label="とじる"
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-full"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-sm text-slate-600 leading-relaxed">
+              現在保存されている記録・相談メモ・登場人物の仮名リスト・共有リンクをすべて消去して、0件の初期状態に戻します。
+              <span className="block mt-1.5 text-xs font-semibold text-[#9E473B]">
+                ※消去したデータは元に戻せません。
+              </span>
+            </p>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={clearingAll}
+                onClick={() => setClearConfirmOpen(false)}
+                className="px-4 py-2.5 rounded-full bg-[#F2F6F5] hover:bg-[#E4EEEC] text-sm font-bold text-slate-600 transition"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                disabled={clearingAll}
+                onClick={handleConfirmClearAll}
+                data-testid="confirm-clear-all-btn"
+                className="px-5 py-2.5 rounded-full bg-[#9E473B] hover:bg-[#85392F] disabled:opacity-60 text-white text-sm font-bold shadow-xs transition"
+              >
+                {clearingAll ? "消去しています…" : "すべて消して空にする"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Clean Minimal Header: Logo + Hide Button + Menu */}
@@ -379,13 +442,28 @@ export default function HomePage() {
 
                   <button
                     type="button"
-                    onClick={handleSeedDemo}
-                    disabled={seeding}
-                    data-testid="seed-demo-btn"
-                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50 transition"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setSampleGuideOpen(true);
+                    }}
+                    data-testid="menu-open-sample-btn"
+                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold text-[#2A6F68] hover:bg-[#EDF5F4] transition"
                   >
-                    <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
-                    <span>{seeding ? "読み込み中..." : "サンプルデータを読み込む"}</span>
+                    <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                    <span>📖 書き方のサンプルを見る</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setClearConfirmOpen(true);
+                    }}
+                    data-testid="menu-clear-all-btn"
+                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-[#FDF2F0] hover:text-[#9E473B] transition"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>自分の記録をすべて空にする</span>
                   </button>
 
                   <button
@@ -413,111 +491,123 @@ export default function HomePage() {
         </div>
       )}
 
-      {/* Clean 3-Tab Navigation */}
-      <div className="no-print max-w-2xl mx-auto w-full px-4 pt-6 pb-2">
-        <nav
-          aria-label="メインメニュー"
-          className="grid grid-cols-3 gap-2 p-1.5 rounded-2xl bg-[#EEF3F2]"
-        >
-          <button
-            type="button"
-            data-testid="tab-record"
-            onClick={() => setActiveTab("record")}
-            className={`py-3 px-2 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 transition ${
-              activeTab === "record"
-                ? "bg-white text-[#2A6F68] shadow-sm"
-                : "text-slate-600 hover:text-[#334155]"
-            }`}
-          >
-            <PenLine className="w-4 h-4 shrink-0" />
-            <span>記録する</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="tab-voice"
-            onClick={() => setActiveTab("voice")}
-            className={`py-3 px-2 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 transition ${
-              activeTab === "voice"
-                ? "bg-white text-[#2A6F68] shadow-sm"
-                : "text-slate-600 hover:text-[#334155]"
-            }`}
-          >
-            <Mic className="w-4 h-4 shrink-0" />
-            <span>音声で守る</span>
-            {sentryRunning && (
-              <span className="w-2 h-2 rounded-full bg-[#2A6F68] animate-pulse" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            data-testid="tab-consult"
-            onClick={() => setActiveTab("consult")}
-            className={`py-3 px-2 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 transition ${
-              activeTab === "consult"
-                ? "bg-white text-[#2A6F68] shadow-sm"
-                : "text-slate-600 hover:text-[#334155]"
-            }`}
-          >
-            <FileText className="w-4 h-4 shrink-0" />
-            <span>まとめる・相談</span>
-          </button>
-        </nav>
-
-        {/* Subtle Amber Elapsed Days Pill above Record/Voice tabs */}
-        {unresolvedDays !== null && unresolvedDays > 0 && activeTab !== "consult" && (
-          <div className="mt-4 flex justify-center">
-            <button
-              type="button"
-              onClick={() => setActiveTab("consult")}
-              className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#FEF7EA] border border-[#F3DEC0] text-[#9A6700] text-xs font-semibold hover:bg-[#FDF0D5] transition"
+      {sampleGuideOpen ? (
+        <main className="flex-1 w-full px-4 py-6 pb-16">
+          <SampleShowcaseView
+            mode={mode}
+            onClose={() => setSampleGuideOpen(false)}
+          />
+        </main>
+      ) : (
+        <>
+          {/* Clean 3-Tab Navigation */}
+          <div className="no-print max-w-2xl mx-auto w-full px-4 pt-6 pb-2">
+            <nav
+              aria-label="メインメニュー"
+              className="grid grid-cols-3 gap-2 p-1.5 rounded-2xl bg-[#EEF3F2]"
             >
-              <span>
-                {mode === "school" ? "学校" : "窓口"}へ相談してから {unresolvedDays}日 経っています
-              </span>
-              <span className="underline">レポートにまとめる →</span>
-            </button>
+              <button
+                type="button"
+                data-testid="tab-record"
+                onClick={() => setActiveTab("record")}
+                className={`py-3 px-2 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 transition ${
+                  activeTab === "record"
+                    ? "bg-white text-[#2A6F68] shadow-sm"
+                    : "text-slate-600 hover:text-[#334155]"
+                }`}
+              >
+                <PenLine className="w-4 h-4 shrink-0" />
+                <span>記録する</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="tab-voice"
+                onClick={() => setActiveTab("voice")}
+                className={`py-3 px-2 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 transition ${
+                  activeTab === "voice"
+                    ? "bg-white text-[#2A6F68] shadow-sm"
+                    : "text-slate-600 hover:text-[#334155]"
+                }`}
+              >
+                <Mic className="w-4 h-4 shrink-0" />
+                <span>音声で守る</span>
+                {sentryRunning && (
+                  <span className="w-2 h-2 rounded-full bg-[#2A6F68] animate-pulse" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                data-testid="tab-consult"
+                onClick={() => setActiveTab("consult")}
+                className={`py-3 px-2 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 transition ${
+                  activeTab === "consult"
+                    ? "bg-white text-[#2A6F68] shadow-sm"
+                    : "text-slate-600 hover:text-[#334155]"
+                }`}
+              >
+                <FileText className="w-4 h-4 shrink-0" />
+                <span>まとめる・相談</span>
+              </button>
+            </nav>
+
+            {/* Subtle Amber Elapsed Days Pill above Record/Voice tabs */}
+            {unresolvedDays !== null && unresolvedDays > 0 && activeTab !== "consult" && (
+              <div className="mt-4 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("consult")}
+                  className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#FEF7EA] border border-[#F3DEC0] text-[#9A6700] text-xs font-semibold hover:bg-[#FDF0D5] transition"
+                >
+                  <span>
+                    {mode === "school" ? "学校" : "窓口"}へ相談してから {unresolvedDays}日 経っています
+                  </span>
+                  <span className="underline">レポートにまとめる →</span>
+                </button>
+              </div>
+            )}
           </div>
-        )}
-      </div>
 
-      {/* Main Single-Column Spacious Content */}
-      <main className="flex-1 w-full px-4 py-5 pb-16">
-        <div className={activeTab === "voice" ? "block" : "hidden"}>
-          <SentryEngine
-            mode={mode}
-            onRunningChange={setSentryRunning}
-            onEvidenceLocked={async () => {
-              await refreshAllData(mode);
-            }}
-          />
-        </div>
+          {/* Main Single-Column Spacious Content */}
+          <main className="flex-1 w-full px-4 py-5 pb-16">
+            <div className={activeTab === "voice" ? "block" : "hidden"}>
+              <SentryEngine
+                mode={mode}
+                onRunningChange={setSentryRunning}
+                onEvidenceLocked={async () => {
+                  await refreshAllData(mode);
+                }}
+              />
+            </div>
 
-        {activeTab === "record" && (
-          <EvidenceVault
-            mode={mode}
-            records={records}
-            personAliases={personAliases}
-            onRecordCreated={() => refreshAllData(mode)}
-            onAliasesChanged={() => fetchPersonAliases().then(setPersonAliases)}
-          />
-        )}
+            {activeTab === "record" && (
+              <EvidenceVault
+                mode={mode}
+                records={records}
+                personAliases={personAliases}
+                onRecordCreated={() => refreshAllData(mode)}
+                onAliasesChanged={() => fetchPersonAliases().then(setPersonAliases)}
+                onOpenSampleGuide={() => setSampleGuideOpen(true)}
+              />
+            )}
 
-        {activeTab === "consult" && (
-          <InactionTracker
-            mode={mode}
-            records={records}
-            reports={orgReports}
-            riskSummary={riskSummary}
-            chainVerification={chainVerification}
-            shareTokens={shareTokens}
-            safeOrgs={safeOrgs}
-            onChanged={() => refreshAllData(mode)}
-            onSharesUpdated={() => fetchShareTokens(mode).then(setShareTokens)}
-          />
-        )}
-      </main>
+            {activeTab === "consult" && (
+              <InactionTracker
+                mode={mode}
+                records={records}
+                reports={orgReports}
+                riskSummary={riskSummary}
+                chainVerification={chainVerification}
+                shareTokens={shareTokens}
+                safeOrgs={safeOrgs}
+                onChanged={() => refreshAllData(mode)}
+                onSharesUpdated={() => fetchShareTokens(mode).then(setShareTokens)}
+              />
+            )}
+          </main>
+        </>
+      )}
     </div>
   );
 }

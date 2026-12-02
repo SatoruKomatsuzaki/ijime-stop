@@ -693,6 +693,113 @@ class MultiUserIsolationAndSecurityTest(unittest.TestCase):
                 any(dp["alias_label"] == "児童A" for dp in d_mention["detected_persons"])
             )
 
+    def test_zero_start_sample_showcase_and_clear_all(self):
+        with TestClient(app) as client:
+            # 1. Default local account (demo@momy-and.local) MUST start with 0 records (never auto-seeded!)
+            default_login = client.post("/api/auth/dev-login", json={})
+            self.assertEqual(default_login.status_code, 200)
+            def_headers = {
+                "Authorization": f"Bearer {default_login.json()['access_token']}"
+            }
+            self.assertEqual(
+                len(client.get("/api/evidence?mode=school", headers=def_headers).json()),
+                0,
+            )
+            self.assertEqual(
+                len(
+                    client.get(
+                        "/api/org-reports?mode=school", headers=def_headers
+                    ).json()
+                ),
+                0,
+            )
+            self.assertEqual(
+                len(client.get("/api/persons", headers=def_headers).json()),
+                0,
+            )
+
+            # 2. Read-only sample showcase returns sample timeline, consultation, and A4 data WITHOUT touching DB
+            s_school = client.get("/api/samples/showcase?mode=school")
+            self.assertEqual(s_school.status_code, 200)
+            b_school = s_school.json()
+            self.assertTrue(b_school["is_sample"])
+            self.assertEqual(len(b_school["evidence_records"]), 4)
+            self.assertEqual(len(b_school["organization_reports"]), 2)
+            self.assertTrue(b_school["chain_verification"]["valid"])
+
+            s_work = client.get("/api/samples/showcase?mode=workplace")
+            self.assertEqual(s_work.status_code, 200)
+            self.assertEqual(s_work.json()["domain_mode"], "workplace")
+
+            # Confirm user's production DB is STILL 0 records after viewing sample showcase!
+            self.assertEqual(
+                len(client.get("/api/evidence?mode=school", headers=def_headers).json()),
+                0,
+            )
+
+            # 3. Clear-all requires JWT and deletes ONLY the caller's own records
+            self.assertEqual(client.delete("/api/records/clear-all").status_code, 401)
+
+            other_tok = client.post(
+                "/api/auth/dev-login",
+                json={"email": "keep_safe@example.local", "name": "別世帯"},
+            ).json()["access_token"]
+            other_headers = {"Authorization": f"Bearer {other_tok}"}
+
+            # Add data to both accounts
+            client.post(
+                "/api/evidence",
+                headers=def_headers,
+                data={
+                    "domain_mode": "school",
+                    "source_type": "vault_log",
+                    "occurred_at": "2026-12-02T11:00",
+                    "location": "教室",
+                    "reporter_role": "guardian",
+                    "objective_fact": "消去対象の自分のメモ",
+                },
+            )
+            client.post(
+                "/api/persons",
+                headers=def_headers,
+                json={"real_name": "テスト太郎", "alias_label": "児童Z", "role": "target"},
+            )
+            client.post(
+                "/api/evidence",
+                headers=other_headers,
+                data={
+                    "domain_mode": "school",
+                    "source_type": "vault_log",
+                    "occurred_at": "2026-12-02T11:30",
+                    "location": "廊下",
+                    "reporter_role": "guardian",
+                    "objective_fact": "別世帯の大切な本番記録",
+                },
+            )
+
+            clear_res = client.delete("/api/records/clear-all", headers=def_headers)
+            self.assertEqual(clear_res.status_code, 200)
+            self.assertTrue(clear_res.json()["cleared"])
+
+            # Caller's records and aliases are now 0
+            self.assertEqual(
+                len(client.get("/api/evidence?mode=school", headers=def_headers).json()),
+                0,
+            )
+            self.assertEqual(
+                len(client.get("/api/persons", headers=def_headers).json()),
+                0,
+            )
+            # Other user's record is 100% untouched!
+            self.assertEqual(
+                len(
+                    client.get(
+                        "/api/evidence?mode=school", headers=other_headers
+                    ).json()
+                ),
+                1,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

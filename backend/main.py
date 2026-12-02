@@ -95,7 +95,12 @@ from school_transparency import (
     validate_community_note_body,
 )
 import security
-from seed import seed_certified_organizations_if_empty, seed_demo_data_for_user
+from seed import (
+    build_readonly_sample_showcase,
+    clear_all_records_for_user,
+    seed_certified_organizations_if_empty,
+    seed_demo_data_for_user,
+)
 
 JST = timezone(timedelta(hours=9))
 
@@ -423,7 +428,7 @@ def dev_login(
 
     clean_email = payload.email.strip().lower() or "demo@momy-and.local"
     clean_name = payload.name.strip() or "ローカル確認用アカウント"
-    user, created = get_or_create_user(
+    user, _ = get_or_create_user(
         db,
         google_sub=f"dev:{clean_email}",
         email=clean_email,
@@ -431,10 +436,7 @@ def dev_login(
         picture=None,
     )
 
-    # Seed sample data only on initial creation of the default local walkthrough user
-    if created and clean_email in ("demo@momy-and.local", "demo@ijime.local", "demo@iijime.local"):
-        seed_demo_data_for_user(db, user.id)
-
+    # New users ALWAYS start with an empty production notebook (0 records).
     token = create_access_token(user_id=user.id, email=user.email)
     return AuthTokenOut(access_token=token, user=user)
 
@@ -621,6 +623,28 @@ def delete_person_alias(
     db.delete(pa)
     db.commit()
     return {"deleted": True, "id": person_id}
+
+
+@app.get("/api/samples/showcase")
+def get_readonly_sample_showcase(
+    mode: str = Query(default="school", pattern="^(school|workplace)$"),
+):
+    """Read-only sample showcase data. Never writes to SQLite or mixes into any user's records."""
+    return build_readonly_sample_showcase(mode)
+
+
+@app.delete("/api/records/clear-all")
+def clear_all_my_records(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Delete ONLY `current_user.id`'s production notebook records, reports, aliases, and links."""
+    result = clear_all_records_for_user(db, current_user.id)
+    sync_user_school_telemetry(db, current_user)
+    return {
+        "message": "あなたの記録・相談メモ・仮名リストをすべて空にしました。",
+        **result,
+    }
 
 
 @app.post("/api/demo/seed")

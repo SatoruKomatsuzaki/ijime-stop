@@ -23,6 +23,7 @@ interface EscalationReportProps {
   reports: OrganizationReport[];
   riskSummary: StatutoryRiskSummary | null;
   chainVerification: ChainVerification | null;
+  overrideAliases?: PersonAliasItem[];
   onClose?: () => void;
 }
 
@@ -37,19 +38,26 @@ export default function EscalationReport({
   reports,
   riskSummary,
   chainVerification,
+  overrideAliases,
   onClose,
 }: EscalationReportProps) {
   const dict = DOMAIN_CONFIG[mode];
 
   const [includeRealNameAppendix, setIncludeRealNameAppendix] = useState<boolean>(false);
-  const [personAliases, setPersonAliases] = useState<PersonAliasItem[]>([]);
+  const [personAliases, setPersonAliases] = useState<PersonAliasItem[]>(
+    overrideAliases || []
+  );
 
   useEffect(() => {
+    if (overrideAliases) {
+      setPersonAliases(overrideAliases);
+      return;
+    }
     if (!includeRealNameAppendix) return;
     fetchPersonAliases()
       .then(setPersonAliases)
       .catch(() => setPersonAliases([]));
-  }, [includeRealNameAppendix]);
+  }, [includeRealNameAppendix, overrideAliases]);
 
   const todayStr = new Date().toLocaleDateString("ja-JP", {
     year: "numeric",

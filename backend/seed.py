@@ -12,7 +12,9 @@ from models import (
     EvidenceRecord,
     OrganizationReport,
     PersonAlias,
+    RecordHandoffToken,
     ShareToken,
+    WitnessInviteToken,
 )
 import security
 
@@ -545,4 +547,444 @@ def seed_demo_data_for_user(db: Session, user_id: int) -> dict:
         "school_evidence_count": len(school_items),
         "workplace_evidence_count": len(work_items),
         "demo_share_token": demo_token,
+    }
+
+
+def clear_all_records_for_user(db: Session, user_id: int) -> dict:
+    """
+    Completely empty ONLY `user_id`'s personal production notebook (records, attachments,
+    organization reports, person aliases, share tokens, witness invites, handoff tokens).
+    Never touches any other user's data.
+    """
+    old_records = (
+        db.query(EvidenceRecord)
+        .filter(EvidenceRecord.user_id == user_id)
+        .all()
+    )
+    for old_rec in old_records:
+        if old_rec.attachment_stored_name:
+            try:
+                old_file = security.STORAGE_DIR / old_rec.attachment_stored_name
+                if old_file.is_file():
+                    old_file.unlink()
+            except OSError:
+                pass
+
+    del_ev = db.query(EvidenceRecord).filter(EvidenceRecord.user_id == user_id).delete()
+    del_rep = (
+        db.query(OrganizationReport)
+        .filter(OrganizationReport.user_id == user_id)
+        .delete()
+    )
+    del_alias = db.query(PersonAlias).filter(PersonAlias.user_id == user_id).delete()
+    del_share = db.query(ShareToken).filter(ShareToken.user_id == user_id).delete()
+    db.query(WitnessInviteToken).filter(
+        WitnessInviteToken.owner_user_id == user_id
+    ).delete()
+    db.query(RecordHandoffToken).filter(
+        RecordHandoffToken.source_user_id == user_id
+    ).delete()
+    db.commit()
+
+    return {
+        "cleared": True,
+        "deleted_evidence_count": del_ev,
+        "deleted_report_count": del_rep,
+        "deleted_alias_count": del_alias,
+        "deleted_share_count": del_share,
+    }
+
+
+def build_readonly_sample_showcase(mode: str = "school") -> dict:
+    """
+    Generate a read-only sample showcase payload in memory (timeline examples,
+    school/workplace consultation & elapsed days examples, and A4 report preview data)
+    WITHOUT writing anything to SQLite or disk.
+    """
+    now = datetime.now(JST)
+    now_iso = now.replace(microsecond=0).isoformat()
+
+    if mode == "workplace":
+        aliases = [
+            {
+                "id": 901,
+                "real_name": "村田課長",
+                "alias_label": "上司A",
+                "role": "teacher",
+                "created_at": now_iso,
+            },
+            {
+                "id": 902,
+                "real_name": "佐々木",
+                "alias_label": "同僚B",
+                "role": "friend",
+                "created_at": now_iso,
+            },
+        ]
+        raw_items = [
+            {
+                "days_ago": 17,
+                "hour": 11,
+                "minute": 15,
+                "source_type": "sentry_decibel",
+                "record_type": "通常記録",
+                "location": "会議室",
+                "reporter_role": "victim",
+                "involved_parties": "上司A、同僚B",
+                "objective_fact": (
+                    "週次進捗会議にて同僚Bら5名の面前で、上司Aから机を強く叩かれ"
+                    "「今日中に辞表を書いてこい」と約15分間にわたり大声で叱責された。直前60秒の音声メモを保存。"
+                ),
+                "subjective_note": "動悸と手の震えが止まらず、会議室に入るのが強い恐怖になっている。",
+                "attendance_status": "normal",
+                "peak_decibel": 87.2,
+                "buffer_seconds": 60,
+                "attachment_original_name": "voice_meeting_sample.wav",
+                "attachment_mime": "audio/wav",
+                "attachment_size": 80044,
+            },
+            {
+                "days_ago": 5,
+                "hour": 14,
+                "minute": 0,
+                "source_type": "vault_log",
+                "record_type": "通常記録",
+                "location": "執務室",
+                "reporter_role": "victim",
+                "involved_parties": "上司A",
+                "objective_fact": (
+                    "不眠と過呼吸が悪化し心療内科を受診。業務上の強い心理的負荷による適応障害（1ヶ月の休養を要する）"
+                    "との診断書を取得し、休職および業務ライン分離を申請した。"
+                ),
+                "subjective_note": "部署異動など安全な就業環境が整えば復職を希望している。",
+                "attendance_status": "absent",
+                "peak_decibel": None,
+                "buffer_seconds": None,
+                "attachment_original_name": "診断書控え_サンプル.png",
+                "attachment_mime": "image/png",
+                "attachment_size": 24120,
+            },
+        ]
+        raw_reports = [
+            {
+                "id": 801,
+                "days_ago": 14,
+                "hour": 9,
+                "minute": 30,
+                "reported_to": "人事労務・ハラスメント相談窓口",
+                "report_method": "窓口相談・メール",
+                "report_summary": "上司Aによる机叩き・退職強要発言を報告し、事実確認ヒアリングと業務ライン分離を要請した。",
+                "response_status": "monitoring",
+                "response_note": "「まずは部署内で様子を見てください」との返信のみで、第三者ヒアリングは未実施。",
+            }
+        ]
+        inaction_days = 14.0
+        primary_law = "労働施策総合推進法 第30条の2（雇用管理上の措置義務）・労働契約法 第5条（安全配慮義務）"
+        headline = "労働施策総合推進法 第30条の2および労働契約法 第5条（安全配慮義務）に基づく措置要請"
+        reasons = [
+            "就業への影響：休職・欠勤 1件が発生しており、安全配慮義務上の速やかな環境調整が必要。",
+            "相談後経過：初回相談から 14.0日間、具体的な事実調査・ライン分離措置が未完了。",
+            "客観証跡：音声証跡 1件を含む計 2件がSHA-256保全済。",
+        ]
+        actions = [
+            "本書面を人事労務責任者へ提出し、事実確認および業務ライン分離を依頼",
+            "対応が停滞する場合、都道府県労働局（総合労働相談コーナー）・労働基準監督署・弁護士へ相談",
+        ]
+    else:
+        aliases = [
+            {
+                "id": 901,
+                "real_name": "田中",
+                "alias_label": "児童A",
+                "role": "target",
+                "created_at": now_iso,
+            },
+            {
+                "id": 902,
+                "real_name": "鈴木",
+                "alias_label": "児童B",
+                "role": "target",
+                "created_at": now_iso,
+            },
+            {
+                "id": 903,
+                "real_name": "佐藤",
+                "alias_label": "友人C",
+                "role": "friend",
+                "created_at": now_iso,
+            },
+            {
+                "id": 904,
+                "real_name": "高橋先生",
+                "alias_label": "担任T",
+                "role": "teacher",
+                "created_at": now_iso,
+            },
+        ]
+        raw_items = [
+            {
+                "days_ago": 15,
+                "hour": 19,
+                "minute": 40,
+                "source_type": "vault_log",
+                "record_type": "通常記録",
+                "location": "トイレ",
+                "reporter_role": "guardian",
+                "involved_parties": "児童A、児童B",
+                "objective_fact": (
+                    "2時間目終了後の休み時間（10:25頃）、東校舎3階トイレ個室を使用中、"
+                    "児童Aと児童Bが上から覗き込み、扉を外側から5〜6回強く叩いて「早く出てこいよ」と笑って立ち去った。"
+                    "帰宅後に本人が話し、連絡帳の下書きメモを写真で記録。"
+                ),
+                "subjective_note": "「また覗かれるのが怖くて学校で水分を我慢したい」と涙ぐんで話している。",
+                "attendance_status": "normal",
+                "peak_decibel": None,
+                "buffer_seconds": None,
+                "attachment_original_name": "連絡帳_手書きメモ例.png",
+                "attachment_mime": "image/png",
+                "attachment_size": 18420,
+            },
+            {
+                "days_ago": 10,
+                "hour": 18,
+                "minute": 15,
+                "source_type": "vault_log",
+                "record_type": "第三者証言（目撃フォロー）",
+                "location": "教室",
+                "reporter_role": "witness_peer",
+                "involved_parties": "児童A、友人C",
+                "objective_fact": (
+                    "帰りの会のプリント配布時、配り係の児童Aが本人の机だけプリントを置かずに通り過ぎ、"
+                    "余った1部を床に丸めて落とした。隣の席の友人Cが目撃して拾い、友人Cの保護者様から目撃リンク経由で共有。"
+                ),
+                "subjective_note": "目撃した友人Cも「前にも同じようにプリントを抜かしているのを見た」と証言。",
+                "attendance_status": "normal",
+                "peak_decibel": None,
+                "buffer_seconds": None,
+                "attachment_original_name": None,
+                "attachment_mime": None,
+                "attachment_size": None,
+            },
+            {
+                "days_ago": 6,
+                "hour": 8,
+                "minute": 22,
+                "source_type": "sentry_decibel",
+                "record_type": "通常記録",
+                "location": "廊下",
+                "reporter_role": "victim",
+                "involved_parties": "児童A、児童B",
+                "objective_fact": (
+                    "朝自習前の廊下ロッカー前で児童A・児童Bから「なんで担任Tに言ったの」「教室来んなよ」と言われ、"
+                    "直後にロッカー扉を強く叩く大きな物音が発生し直前60秒の音声メモを自動保存。3時間目から腹痛のため保健室で過ごした。"
+                ),
+                "subjective_note": "担任Tへ相談したことが相手に伝わっており、教室に入るのが怖くて足が震える状態。",
+                "attendance_status": "separate_room",
+                "peak_decibel": 84.6,
+                "buffer_seconds": 60,
+                "attachment_original_name": "voice_corridor_sample.wav",
+                "attachment_mime": "audio/wav",
+                "attachment_size": 80044,
+            },
+            {
+                "days_ago": 2,
+                "hour": 9,
+                "minute": 10,
+                "source_type": "vault_log",
+                "record_type": "通常記録",
+                "location": "登下校",
+                "reporter_role": "guardian",
+                "involved_parties": "",
+                "objective_fact": (
+                    "朝8:05に付き添いで昇降口前まで向かったが、校舎を見ると腹痛と涙が止まらず歩けなくなったため学校へ連絡し欠席した。"
+                    "同日午前に小児科を受診し心因性腹痛との所見メモあり。"
+                ),
+                "subjective_note": "自宅では落ち着いてドリルに取り組めているが、教室やトイレ付近を強く怖がっている。",
+                "attendance_status": "absent",
+                "peak_decibel": None,
+                "buffer_seconds": None,
+                "attachment_original_name": None,
+                "attachment_mime": None,
+                "attachment_size": None,
+            },
+        ]
+        raw_reports = [
+            {
+                "id": 701,
+                "days_ago": 14,
+                "hour": 8,
+                "minute": 10,
+                "reported_to": "3年2組 担任T先生",
+                "report_method": "連絡帳・電話",
+                "report_summary": "トイレ個室での覗き込み・扉叩きを伝え、事実確認と休み時間の見守りをお願いした。",
+                "response_status": "monitoring",
+                "response_note": "「遊びの延長かもしれないので、しばらくクラスの様子を見ます」との返事のみ。",
+            },
+            {
+                "id": 702,
+                "days_ago": 5,
+                "hour": 15,
+                "minute": 30,
+                "reported_to": "3年2組 担任T先生（学年主任・教頭への共有依頼）",
+                "report_method": "電話連絡",
+                "report_summary": "プリント外しと廊下での発言により保健室登校となったことを伝え、学年主任・教頭先生への共有をお願いした。",
+                "response_status": "unaddressed",
+                "response_note": "「来月の席替えで検討します」との回答で、管理職や対策組織への共有はまだされていない。",
+            },
+        ]
+        inaction_days = 14.0
+        primary_law = "いじめ防止対策推進法 第23条（通報・組織対応義務）・第28条第1項（重大事態）"
+        headline = "いじめ防止対策推進法 第28条『重大事態』該当リスクおよび第23条（組織的対応義務）に関する要請"
+        reasons = [
+            "登校困難シグナル：保健室・別室記録 1件、欠席記録 1件が確認されており、法第28条第1項第1号（心身の苦痛・重大な被害）および第2号（相当期間の欠席に至るリスク）への配慮が必要。",
+            "初期対応経過：初回相談から 14.0日間が経過しており、法第22条・第23条に基づく学校いじめ対策組織での組織的対応が求められます。",
+            "継続記録：第三者証言 1件・音声証跡 1件を含む計 4件の記録が時系列で保全済。",
+        ]
+        actions = [
+            "本書面を学校長・教頭へ提出し、法第22条『学校いじめ対策組織』での事実確認および安全確保策の回答を依頼",
+            "改善が確認できない場合、市区町村の教育委員会または法務局へ限定共有リンクを開示",
+        ]
+
+    evidence_out = []
+    blocks_out = []
+    prev_h = security.GENESIS_HASH
+
+    for idx, item in enumerate(raw_items, start=1):
+        rec_dt = (now - timedelta(days=item["days_ago"])).replace(
+            hour=item["hour"], minute=item["minute"], second=0, microsecond=0
+        )
+        recorded_at_iso = rec_dt.isoformat()
+        occurred_at = (rec_dt - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+        curr_h = security.compute_evidence_hash(
+            user_id=0,
+            prev_hash=prev_h,
+            recorded_at_iso=recorded_at_iso,
+            domain_mode=mode,
+            occurred_at=occurred_at,
+            location=item["location"],
+            reporter_role=item["reporter_role"],
+            involved_parties=item["involved_parties"],
+            objective_fact=item["objective_fact"],
+            subjective_note=item["subjective_note"],
+            attendance_status=item["attendance_status"],
+            source_type=item["source_type"],
+            file_sha256=None,
+            record_type=item["record_type"],
+        )
+        rec_id = 5000 + idx
+        evidence_out.append(
+            {
+                "id": rec_id,
+                "sequence_no": idx,
+                "domain_mode": mode,
+                "source_type": item["source_type"],
+                "record_type": item["record_type"],
+                "recorded_at_iso": recorded_at_iso,
+                "occurred_at": occurred_at,
+                "location": item["location"],
+                "reporter_role": item["reporter_role"],
+                "involved_parties": item["involved_parties"],
+                "objective_fact": item["objective_fact"],
+                "subjective_note": item["subjective_note"],
+                "attendance_status": item["attendance_status"],
+                "peak_decibel": item["peak_decibel"],
+                "buffer_seconds": item["buffer_seconds"],
+                "attachment_original_name": item["attachment_original_name"],
+                "attachment_stored_name": None,
+                "attachment_mime": item["attachment_mime"],
+                "attachment_size": item["attachment_size"],
+                "file_sha256": None,
+                "exif_stripped": True if item["attachment_mime"] == "image/png" else False,
+                "prev_hash": prev_h,
+                "current_hash": curr_h,
+            }
+        )
+        blocks_out.append(
+            {
+                "sequence_no": idx,
+                "record_id": rec_id,
+                "occurred_at": occurred_at,
+                "prev_hash_ok": True,
+                "content_hash_ok": True,
+                "file_hash_ok": True,
+                "expected_hash": curr_h,
+                "actual_hash": curr_h,
+            }
+        )
+        prev_h = curr_h
+
+    reports_out = []
+    for rep in raw_reports:
+        rep_dt = (now - timedelta(days=rep["days_ago"])).replace(
+            hour=rep["hour"], minute=rep["minute"], second=0, microsecond=0
+        )
+        rep_iso = rep_dt.isoformat()
+        reports_out.append(
+            {
+                "id": rep["id"],
+                "domain_mode": mode,
+                "reported_at_iso": rep_iso,
+                "reported_to": rep["reported_to"],
+                "report_method": rep["report_method"],
+                "report_summary": rep["report_summary"],
+                "response_status": rep["response_status"],
+                "response_note": rep["response_note"],
+                "responded_at_iso": None,
+                "record_hash": security.compute_org_report_hash(
+                    domain_mode=mode,
+                    reported_at_iso=rep_iso,
+                    reported_to=rep["reported_to"],
+                    report_method=rep["report_method"],
+                    report_summary=rep["report_summary"],
+                    response_status=rep["response_status"],
+                    response_note=rep["response_note"],
+                ),
+            }
+        )
+
+    risk_summary = {
+        "domain_mode": mode,
+        "total_evidence_count": len(evidence_out),
+        "witness_evidence_count": sum(
+            1 for r in evidence_out if r["reporter_role"] == "witness_peer"
+        ),
+        "audio_evidence_count": sum(
+            1 for r in evidence_out if r["source_type"] == "sentry_decibel"
+        ),
+        "separate_room_count": sum(
+            1 for r in evidence_out if r["attendance_status"] == "separate_room"
+        ),
+        "absent_count": sum(
+            1 for r in evidence_out if r["attendance_status"] == "absent"
+        ),
+        "unresolved_report_count": len(reports_out),
+        "oldest_unresolved_reported_at": reports_out[0]["reported_at_iso"],
+        "inaction_seconds": int(inaction_days * 86400),
+        "inaction_days_float": inaction_days,
+        "risk_level": "critical",
+        "primary_law_title": primary_law,
+        "statutory_alert_headline": headline,
+        "statutory_reasons": reasons,
+        "recommended_actions": actions,
+    }
+
+    chain_verification = {
+        "domain_mode": mode,
+        "valid": True,
+        "status_label": "Tamper-Check Passed（お手本サンプル整合性確認済）",
+        "total_records": len(evidence_out),
+        "verified_at_iso": now_iso,
+        "genesis_hash": security.GENESIS_HASH,
+        "head_hash": prev_h,
+        "blocks": blocks_out,
+    }
+
+    return {
+        "is_sample": True,
+        "domain_mode": mode,
+        "person_aliases": aliases,
+        "evidence_records": evidence_out,
+        "organization_reports": reports_out,
+        "risk_summary": risk_summary,
+        "chain_verification": chain_verification,
     }

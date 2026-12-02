@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   AtSign,
+  BookOpen,
   Camera,
   Check,
   ChevronDown,
@@ -45,6 +46,7 @@ interface EvidenceVaultProps {
   personAliases?: PersonAliasItem[];
   onRecordCreated: (rec: EvidenceRecord) => void;
   onAliasesChanged?: () => void;
+  onOpenSampleGuide?: () => void;
 }
 
 // Minimal Web Speech API TypeScript declarations
@@ -99,6 +101,7 @@ export default function EvidenceVault({
   personAliases = [],
   onRecordCreated,
   onAliasesChanged,
+  onOpenSampleGuide,
 }: EvidenceVaultProps) {
   const dict = DOMAIN_CONFIG[mode];
 
@@ -1512,6 +1515,29 @@ export default function EvidenceVault({
           </div>
         )}
 
+        {records.length === 0 ? (
+          <div
+            data-testid="empty-timeline-guide"
+            className="rounded-3xl bg-white border border-dashed border-[#CFE0DD] p-8 sm:p-10 text-center space-y-4 shadow-[0_2px_12px_rgba(15,23,42,0.02)]"
+          >
+            <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-md mx-auto">
+              まだ記録はありません。上の欄から、今日あったことをそのまま話したり書いたりしてみてください
+            </p>
+            {onOpenSampleGuide && (
+              <div>
+                <button
+                  type="button"
+                  onClick={onOpenSampleGuide}
+                  data-testid="empty-open-sample-btn"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#EDF5F4] hover:bg-[#DFECEA] border border-[#CFE3E0] text-[#2A6F68] text-xs sm:text-sm font-bold transition"
+                >
+                  <BookOpen className="w-4 h-4 shrink-0" />
+                  <span>📖 書き方のサンプルを見る</span>
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
         <div className="space-y-4">
           {diaryRecords.map((rec) => {
             const roleItem = dict.friendlyRoles.find((r) => r.value === rec.reporter_role);
@@ -1670,6 +1696,7 @@ export default function EvidenceVault({
             );
           })}
         </div>
+        )}
       </section>
     </div>
   );
