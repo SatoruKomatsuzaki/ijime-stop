@@ -1,19 +1,25 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
+  ArrowUp,
   Camera,
   Check,
   ChevronDown,
   ChevronUp,
   Lock,
+  Mic,
+  Sparkles,
+  Square,
   Volume2,
   X,
 } from "lucide-react";
 import {
+  AIStructuredDraft,
   createEvidence,
   EvidenceRecord,
   getEvidenceFileUrl,
+  structureMemoWithAI,
 } from "@/lib/api";
 import { DOMAIN_CONFIG, DomainMode } from "@/lib/domainConfig";
 
@@ -22,6 +28,31 @@ interface EvidenceVaultProps {
   records: EvidenceRecord[];
   onRecordCreated: (rec: EvidenceRecord) => void;
 }
+
+// Minimal Web Speech API TypeScript declarations
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: {
+      isFinal: boolean;
+      0: { transcript: string };
+    };
+  };
+}
+
+interface SpeechRecognitionInstance {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance;
 
 type WhenChoice = "today" | "yesterday" | "custom";
 
@@ -51,13 +82,30 @@ export default function EvidenceVault({
 }: EvidenceVaultProps) {
   const dict = DOMAIN_CONFIG[mode];
 
+  // ==========================================================
+  // 1. Conversational Chat & Web Speech API Voice Input State
+  // ==========================================================
+  const [chatText, setChatText] = useState<string>("");
+  const [interimSpeech, setInterimSpeech] = useState<string>("");
+  const [isListening, setIsListening] = useState<boolean>(false);
+  const [speechNotice, setSpeechNotice] = useState<string | null>(null);
+  const [chatAttachment, setChatAttachment] = useState<File | null>(null);
+
+  const [structuring, setStructuring] = useState<boolean>(false);
+  const [previewDraft, setPreviewDraft] = useState<AIStructuredDraft | null>(null);
+  const [savingPreview, setSavingPreview] = useState<boolean>(false);
+
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+
+  // ==========================================================
+  // 2. Accordion Manual Step-by-Step Form State
+  // ==========================================================
+  const [showManualAccordion, setShowManualAccordion] = useState<boolean>(false);
   const [whenChoice, setWhenChoice] = useState<WhenChoice>("today");
   const [occurredAt, setOccurredAt] = useState<string>(() => toLocalDatetimeValue(new Date()));
   const [selectedPlace, setSelectedPlace] = useState<string>(dict.locationTags[0]);
   const [customPlace, setCustomPlace] = useState<string>("");
   const [memoText, setMemoText] = useState<string>("");
-
-  // Optional accordion fields
   const [showMoreOptions, setShowMoreOptions] = useState<boolean>(false);
   const [feelingText, setFeelingText] = useState<string>("");
   const [reporterRole, setReporterRole] = useState<string>(
@@ -65,17 +113,175 @@ export default function EvidenceVault({
   );
   const [attendanceStatus, setAttendanceStatus] = useState<string>("normal");
   const [involvedParties, setInvolvedParties] = useState<string>("");
+  const [manualAttachment, setManualAttachment] = useState<File | null>(null);
+  const [submittingManual, setSubmittingManual] = useState<boolean>(false);
 
-  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
-  const [submitting, setSubmitting] = useState<boolean>(false);
   const [savedNotice, setSavedNotice] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedPlace(DOMAIN_CONFIG[mode].locationTags[0]);
     setReporterRole(mode === "school" ? "guardian" : "victim");
+    setPreviewDraft(null);
   }, [mode]);
 
+  // Cleanup speech recognition on unmount
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
+
+  const toggleVoiceInput = () => {
+    setSpeechNotice(null);
+    setErrorMsg(null);
+
+    if (isListening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsListening(false);
+      setInterimSpeech("");
+      return;
+    }
+
+    const w = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionConstructor;
+      webkitSpeechRecognition?: SpeechRecognitionConstructor;
+    };
+    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+
+    if (!SpeechRec) {
+      setSpeechNotice(
+        "お使いのブラウザでは音声ボタンが非対応のため、キーボードのマイクまたは文字入力でお書きください。"
+      );
+      return;
+    }
+
+    try {
+      const rec = new SpeechRec();
+      rec.lang = "ja-JP";
+      rec.interimResults = true;
+      rec.continuous = true;
+
+      rec.onresult = (event: SpeechRecognitionEventLike) => {
+        let finalChunk = "";
+        let interimChunk = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const res = event.results[i];
+          if (res.isFinal) {
+            finalChunk += res[0].transcript;
+          } else {
+            interimChunk += res[0].transcript;
+          }
+        }
+        if (finalChunk) {
+          setChatText((prev) => (prev ? `${prev}${finalChunk}` : finalChunk));
+        }
+        setInterimSpeech(interimChunk);
+      };
+
+      rec.onerror = (ev) => {
+        setIsListening(false);
+        setInterimSpeech("");
+        if (ev?.error === "not-allowed") {
+          setSpeechNotice("マイクの許可がオフになっています。文字でそのまま入力しても大丈夫です。");
+        } else {
+          setSpeechNotice("音声の聞き取りを終了しました。続けて文字でも編集できます。");
+        }
+      };
+
+      rec.onend = () => {
+        setIsListening(false);
+        setInterimSpeech("");
+      };
+
+      recognitionRef.current = rec;
+      rec.start();
+      setIsListening(true);
+    } catch {
+      setSpeechNotice("音声入力を開始できませんでした。そのまま文字でお書きください。");
+    }
+  };
+
+  const handleStructureChat = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setErrorMsg(null);
+    setSavedNotice(false);
+
+    if (isListening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsListening(false);
+    }
+
+    const combinedText = `${chatText}${interimSpeech}`.trim();
+    if (!combinedText) {
+      setErrorMsg("あったことをひとこと話したり書いてから、送信ボタンを押してくださいね。");
+      return;
+    }
+
+    setStructuring(true);
+    try {
+      const draft = await structureMemoWithAI({
+        text: combinedText,
+        domain_mode: mode,
+        client_now_iso: new Date().toISOString(),
+      });
+      setPreviewDraft(draft);
+      setInterimSpeech("");
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "うまく整理できませんでした。もう一度お試しください。"
+      );
+    } finally {
+      setStructuring(false);
+    }
+  };
+
+  const handleSaveStructuredPreview = async () => {
+    if (!previewDraft) return;
+    if (!previewDraft.objective_fact.trim()) {
+      setErrorMsg("「あったこと」が空欄になっています。");
+      return;
+    }
+
+    setSavingPreview(true);
+    setErrorMsg(null);
+    try {
+      const fd = new FormData();
+      fd.append("domain_mode", mode);
+      fd.append("source_type", "vault_log");
+      fd.append("occurred_at", previewDraft.occurred_at);
+      fd.append("location", previewDraft.location || dict.locationTags[0]);
+      fd.append("reporter_role", previewDraft.reporter_role || "guardian");
+      fd.append("involved_parties", previewDraft.involved_parties || "");
+      fd.append("objective_fact", previewDraft.objective_fact.trim());
+      fd.append("subjective_note", previewDraft.subjective_note.trim());
+      fd.append("attendance_status", previewDraft.attendance_status || "normal");
+      if (chatAttachment) {
+        fd.append("attachment", chatAttachment);
+      }
+
+      const created = await createEvidence(fd);
+      onRecordCreated(created);
+
+      setPreviewDraft(null);
+      setChatText("");
+      setChatAttachment(null);
+      setSavedNotice(true);
+      window.setTimeout(() => setSavedNotice(false), 4500);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "保存できませんでした。");
+    } finally {
+      setSavingPreview(false);
+    }
+  };
+
+  // Manual Form Handlers
   const selectToday = () => {
     setWhenChoice("today");
     setOccurredAt(toLocalDatetimeValue(new Date()));
@@ -88,7 +294,7 @@ export default function EvidenceVault({
     setOccurredAt(toLocalDatetimeValue(y));
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setSavedNotice(false);
@@ -103,7 +309,7 @@ export default function EvidenceVault({
         ? customPlace.trim()
         : selectedPlace;
 
-    setSubmitting(true);
+    setSubmittingManual(true);
     try {
       const fd = new FormData();
       fd.append("domain_mode", mode);
@@ -115,8 +321,8 @@ export default function EvidenceVault({
       fd.append("objective_fact", memoText.trim());
       fd.append("subjective_note", feelingText.trim());
       fd.append("attendance_status", attendanceStatus);
-      if (attachmentFile) {
-        fd.append("attachment", attachmentFile);
+      if (manualAttachment) {
+        fd.append("attachment", manualAttachment);
       }
 
       const created = await createEvidence(fd);
@@ -126,272 +332,522 @@ export default function EvidenceVault({
       setFeelingText("");
       setCustomPlace("");
       setInvolvedParties("");
-      setAttachmentFile(null);
+      setManualAttachment(null);
       setShowMoreOptions(false);
+      setShowManualAccordion(false);
       setSavedNotice(true);
-      window.setTimeout(() => setSavedNotice(false), 4000);
+      window.setTimeout(() => setSavedNotice(false), 4500);
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "保存できませんでした。もう一度お試しください。");
     } finally {
-      setSubmitting(false);
+      setSubmittingManual(false);
     }
   };
+
+  const chatPlaceholder =
+    mode === "school"
+      ? "今日あったことを、そのまま話したり書いてみてください（例：今日2時間目の休み時間にトイレを上から覗かれて怖かった、保健室に行った）"
+      : "今日あったことを、そのまま話したり書いてみてください（例：今朝の会議室で課長から机を叩かれて怒鳴られて動悸がした）";
 
   const diaryRecords = [...records].reverse();
 
   return (
-    <div className="max-w-2xl mx-auto space-y-10">
-      {/* Simple 10-Second Memo Form */}
-      <section className="bg-white rounded-3xl border border-[#E6ECEA] shadow-[0_4px_24px_rgba(42,111,104,0.05)] p-6 sm:p-8">
-        <form onSubmit={handleSubmit} className="space-y-6">
-          {/* 1. いつ？ */}
-          <div className="space-y-2.5">
-            <label className="block text-base font-bold text-[#334155]">
-              1. いつありましたか？
-            </label>
-            <div className="flex flex-wrap gap-2.5">
-              <button
-                type="button"
-                onClick={selectToday}
-                className={`px-5 py-2.5 rounded-full text-sm font-bold transition ${
-                  whenChoice === "today"
-                    ? "bg-[#2A6F68] text-white shadow-sm"
-                    : "bg-[#F2F6F5] text-[#334155] hover:bg-[#E5EEEC]"
-                }`}
-              >
-                今日
-              </button>
-              <button
-                type="button"
-                onClick={selectYesterday}
-                className={`px-5 py-2.5 rounded-full text-sm font-bold transition ${
-                  whenChoice === "yesterday"
-                    ? "bg-[#2A6F68] text-white shadow-sm"
-                    : "bg-[#F2F6F5] text-[#334155] hover:bg-[#E5EEEC]"
-                }`}
-              >
-                きのう
-              </button>
-              <button
-                type="button"
-                onClick={() => setWhenChoice("custom")}
-                className={`px-5 py-2.5 rounded-full text-sm font-bold transition ${
-                  whenChoice === "custom"
-                    ? "bg-[#2A6F68] text-white shadow-sm"
-                    : "bg-[#F2F6F5] text-[#334155] hover:bg-[#E5EEEC]"
-                }`}
-              >
-                日時をえらぶ
-              </button>
-            </div>
-
-            {whenChoice === "custom" && (
-              <div className="pt-1">
-                <input
-                  type="datetime-local"
-                  value={occurredAt}
-                  onChange={(e) => setOccurredAt(e.target.value)}
-                  className="w-full sm:w-auto rounded-2xl border border-[#D4DFDC] bg-[#FAF9F6] px-4 py-2.5 text-sm text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#2A6F68]/40"
-                />
-              </div>
-            )}
+    <div className="max-w-2xl mx-auto space-y-8">
+      {/* ===================================================================== */}
+      {/* TOP MAIN UI: Gemini-Style Chat & Voice Input + AI Preview Card        */}
+      {/* ===================================================================== */}
+      <section className="bg-white rounded-3xl border border-[#DCE7E5] shadow-[0_6px_28px_rgba(42,111,104,0.06)] p-5 sm:p-7 space-y-5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm sm:text-base font-bold text-[#2A6F68]">
+            <Sparkles className="w-4 h-4 shrink-0" />
+            <span>話す・書くだけで、AIがやさしく整理します</span>
           </div>
+        </div>
 
-          {/* 2. どこで？ */}
-          <div className="space-y-2.5">
-            <label className="block text-base font-bold text-[#334155]">
-              2. どこでありましたか？
-            </label>
-            <div className="flex flex-wrap gap-2">
-              {dict.locationTags.map((tag) => (
-                <button
-                  key={tag}
-                  type="button"
-                  onClick={() => setSelectedPlace(tag)}
-                  className={`px-4 py-2.5 rounded-full text-sm font-semibold transition ${
-                    selectedPlace === tag
-                      ? "bg-[#2A6F68] text-white shadow-sm"
-                      : "bg-[#F2F6F5] text-[#334155] hover:bg-[#E5EEEC]"
-                  }`}
-                >
-                  {tag}
-                </button>
-              ))}
-            </div>
-
-            {selectedPlace === "その他" && (
-              <input
-                type="text"
-                value={customPlace}
-                onChange={(e) => setCustomPlace(e.target.value)}
-                placeholder="場所をメモ（例：音楽室、公園、昇降口など）"
-                className="w-full rounded-2xl border border-[#D4DFDC] bg-[#FAF9F6] px-4 py-2.5 text-sm text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#2A6F68]/40"
-              />
-            )}
-          </div>
-
-          {/* 3. なにがあった？ */}
-          <div className="space-y-2.5">
-            <label className="block text-base font-bold text-[#334155]">
-              3. なにがありましたか？（そのままメモ）
-            </label>
+        {/* Rounded Chat Input Container */}
+        <form onSubmit={handleStructureChat} className="space-y-3">
+          <div className="rounded-3xl bg-[#F8FAF9] border border-[#D4E1DE] p-4 focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2A6F68]/35 transition">
             <textarea
-              rows={4}
-              value={memoText}
-              onChange={(e) => setMemoText(e.target.value)}
-              data-testid="simple-memo-input"
-              placeholder={dict.memoPlaceholder}
-              className="w-full rounded-2xl border border-[#D4DFDC] bg-[#FCFBF9] p-4 text-base leading-relaxed text-[#334155] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2A6F68]/40"
+              rows={3}
+              value={chatText}
+              onChange={(e) => setChatText(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  handleStructureChat();
+                }
+              }}
+              data-testid="ai-chat-input"
+              placeholder={chatPlaceholder}
+              className="w-full bg-transparent text-base leading-relaxed text-[#334155] placeholder:text-slate-400 focus:outline-none resize-none"
             />
 
-            {/* Optional Collapsible Feelings & Details */}
-            <div>
-              <button
-                type="button"
-                onClick={() => setShowMoreOptions((v) => !v)}
-                className="inline-flex items-center gap-1.5 text-sm font-medium text-[#2A6F68] hover:underline py-1"
-              >
-                {showMoreOptions ? (
-                  <ChevronUp className="w-4 h-4" />
-                ) : (
-                  <ChevronDown className="w-4 h-4" />
-                )}
-                気持ち・体調や、お休みのようすも書き添える（任意）
-              </button>
+            {/* Live Interim Transcript while speaking */}
+            {interimSpeech && (
+              <div className="mt-1 text-sm text-[#2A6F68] italic">
+                {interimSpeech}…
+              </div>
+            )}
 
-              {showMoreOptions && (
-                <div className="mt-3 rounded-2xl bg-[#F8FAF9] border border-[#E4ECEA] p-4 space-y-4">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-600 mb-1.5">
-                      気持ち・体調メモ
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={feelingText}
-                      onChange={(e) => setFeelingText(e.target.value)}
-                      placeholder={dict.feelingPlaceholder}
-                      className="w-full rounded-xl border border-[#D4DFDC] bg-white p-3 text-sm text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#2A6F68]/40"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600 mb-1.5">
-                        登校・出勤のようす
-                      </label>
-                      <select
-                        value={attendanceStatus}
-                        onChange={(e) => setAttendanceStatus(e.target.value)}
-                        className="w-full rounded-xl border border-[#D4DFDC] bg-white px-3 py-2 text-sm text-[#334155]"
-                      >
-                        {dict.friendlyAttendance.map((a) => (
-                          <option key={a.value} value={a.value}>
-                            {a.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600 mb-1.5">
-                        だれのメモ？
-                      </label>
-                      <select
-                        value={reporterRole}
-                        onChange={(e) => setReporterRole(e.target.value)}
-                        className="w-full rounded-xl border border-[#D4DFDC] bg-white px-3 py-2 text-sm text-[#334155]"
-                      >
-                        {dict.friendlyRoles.map((r) => (
-                          <option key={r.value} value={r.value}>
-                            {r.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-600 mb-1.5">
-                      相手の名前・イニシャル（わからなければ空欄でOK）
-                    </label>
-                    <input
-                      type="text"
-                      value={involvedParties}
-                      onChange={(e) => setInvolvedParties(e.target.value)}
-                      placeholder="例：Aさん、Bくん"
-                      className="w-full rounded-xl border border-[#D4DFDC] bg-white px-3 py-2 text-sm text-[#334155]"
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* 4. 写真・メモを追加 */}
-          <div>
-            {!attachmentFile ? (
-              <label className="inline-flex items-center gap-2.5 px-5 py-3 rounded-2xl bg-[#F2F6F5] hover:bg-[#E5EEEC] text-sm font-semibold text-[#334155] cursor-pointer transition">
-                <Camera className="w-4 h-4 text-[#2A6F68]" />
-                <span>{dict.photoButtonLabel}</span>
-                <input
-                  type="file"
-                  accept=".png,.jpg,.jpeg,.webp,.pdf,.wav,.webm,.ogg"
-                  onChange={(e) => setAttachmentFile(e.target.files?.[0] || null)}
-                  className="hidden"
-                />
-              </label>
-            ) : (
-              <div className="inline-flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-[#EDF5F4] text-sm text-[#2A6F68] font-medium">
-                <Camera className="w-4 h-4 shrink-0" />
-                <span className="truncate max-w-[240px]">{attachmentFile.name}</span>
+            {/* Attached Photo Chip inside Chat Box */}
+            {chatAttachment && (
+              <div className="mt-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#EDF5F4] text-xs font-medium text-[#2A6F68]">
+                <Camera className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate max-w-[200px]">{chatAttachment.name}</span>
                 <button
                   type="button"
-                  onClick={() => setAttachmentFile(null)}
-                  aria-label="添付をとりけす"
-                  className="p-1 rounded-full hover:bg-white/70"
+                  onClick={() => setChatAttachment(null)}
+                  className="p-0.5 hover:bg-white/70 rounded-full"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
               </div>
             )}
-          </div>
 
-          {/* 5. Submit Button */}
-          <div className="pt-1 space-y-3">
-            <button
-              type="submit"
-              disabled={submitting}
-              data-testid="vault-submit-btn"
-              className="w-full py-4 px-6 rounded-2xl bg-[#2A6F68] hover:bg-[#215B55] disabled:opacity-60 text-white text-base font-bold shadow-sm transition"
-            >
-              {submitting ? "保存しています..." : "この内容で記録をのこす"}
-            </button>
+            {/* Bottom Controls inside Chat Box: Photo + Mic (with Ripple) + Send */}
+            <div className="mt-3 pt-2.5 border-t border-[#E6EFED] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {/* Voice Input Microphone Button with Soft Ripple Animation */}
+                <button
+                  type="button"
+                  onClick={toggleVoiceInput}
+                  data-testid="speech-mic-btn"
+                  aria-label={isListening ? "音声入力を止める" : "声で入力する"}
+                  className={`relative inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-sm font-bold transition ${
+                    isListening
+                      ? "bg-[#2A6F68] text-white shadow-sm"
+                      : "bg-white border border-[#CFE0DD] text-[#2A6F68] hover:bg-[#EDF5F4]"
+                  }`}
+                >
+                  {isListening && (
+                    <span className="absolute inset-0 rounded-full bg-[#2A6F68]/30 animate-ping pointer-events-none" />
+                  )}
+                  {isListening ? (
+                    <>
+                      <Square className="w-3.5 h-3.5 fill-current relative z-10" />
+                      <span className="relative z-10">聞いています…</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="w-4 h-4" />
+                      <span>声で話す</span>
+                    </>
+                  )}
+                </button>
 
-            <p className="text-center text-xs text-slate-500 flex items-center justify-center gap-1.5">
-              <Lock className="w-3.5 h-3.5 text-[#2A6F68]" />
-              記録は自動で守られています（ネットに公開されることはありません）
-            </p>
-          </div>
+                {/* Optional Photo Attachment */}
+                <label className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-full bg-white border border-[#E2ECEA] hover:bg-[#F2F6F5] text-xs sm:text-sm font-medium text-slate-600 cursor-pointer transition">
+                  <Camera className="w-4 h-4 text-[#2A6F68]" />
+                  <span className="hidden sm:inline">写真を添える</span>
+                  <input
+                    type="file"
+                    accept=".png,.jpg,.jpeg,.webp,.pdf,.wav,.webm,.ogg"
+                    onChange={(e) => setChatAttachment(e.target.files?.[0] || null)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
 
-          {errorMsg && (
-            <div className="rounded-2xl bg-[#FDF2F0] px-4 py-3 text-sm text-[#9E473B] text-center">
-              {errorMsg}
+              {/* Send / AI Organize Button */}
+              <button
+                type="submit"
+                disabled={structuring}
+                data-testid="ai-structure-btn"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#2A6F68] hover:bg-[#215B55] disabled:opacity-60 text-white text-sm font-bold shadow-sm transition"
+              >
+                <span>{structuring ? "整理しています…" : "AIで整理する"}</span>
+                <ArrowUp className="w-4 h-4" />
+              </button>
             </div>
-          )}
-
-          {savedNotice && (
-            <div
-              data-testid="saved-reassurance-banner"
-              className="rounded-2xl bg-[#EDF5F4] px-4 py-3 text-sm font-bold text-[#2A6F68] flex items-center justify-center gap-2"
-            >
-              <Check className="w-4 h-4" />
-              記録を大切に保存しました。
-            </div>
-          )}
+          </div>
         </form>
+
+        {/* Gentle Speech Helper Notice */}
+        {speechNotice && (
+          <p className="text-xs text-slate-500 bg-[#FAF9F6] rounded-2xl px-4 py-2.5">
+            {speechNotice}
+          </p>
+        )}
+
+        {/* ================================================================= */}
+        {/* AI AUTO-ORGANIZED PREVIEW CARD -> ONE-TAP SAVE                    */}
+        {/* ================================================================= */}
+        {previewDraft && (
+          <div
+            data-testid="ai-preview-card"
+            className="rounded-3xl bg-[#F4F9F8] border border-[#FCFCFA] ring-2 ring-[#2A6F68]/25 p-5 sm:p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <p className="text-sm sm:text-base font-bold text-[#2A6F68]">
+                このように整理しました。これで記録をのこしますか？
+              </p>
+              <button
+                type="button"
+                onClick={() => setPreviewDraft(null)}
+                aria-label="プレビューをとじる"
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-full"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Editable Date/Time & Place */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  日時（タップで直せます）
+                </label>
+                <input
+                  type="datetime-local"
+                  value={previewDraft.occurred_at}
+                  onChange={(e) =>
+                    setPreviewDraft({ ...previewDraft, occurred_at: e.target.value })
+                  }
+                  className="w-full rounded-2xl border border-[#CFE0DD] bg-white px-3.5 py-2 text-sm text-[#334155]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  場所
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {dict.locationTags.map((loc) => (
+                    <button
+                      key={loc}
+                      type="button"
+                      onClick={() => setPreviewDraft({ ...previewDraft, location: loc })}
+                      className={`px-3 py-1 rounded-full text-xs font-semibold transition ${
+                        previewDraft.location === loc
+                          ? "bg-[#2A6F68] text-white"
+                          : "bg-white border border-[#DCE6E4] text-[#334155]"
+                      }`}
+                    >
+                      {loc}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Editable Objective Fact */}
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">
+                あったこと（レポートに使える客観メモ）
+              </label>
+              <textarea
+                rows={3}
+                value={previewDraft.objective_fact}
+                onChange={(e) =>
+                  setPreviewDraft({ ...previewDraft, objective_fact: e.target.value })
+                }
+                data-testid="ai-preview-fact"
+                className="w-full rounded-2xl border border-[#CFE0DD] bg-white p-3 text-sm leading-relaxed text-[#334155]"
+              />
+            </div>
+
+            {/* Editable Feelings / Health */}
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">
+                気持ち・体調メモ
+              </label>
+              <textarea
+                rows={2}
+                value={previewDraft.subjective_note}
+                onChange={(e) =>
+                  setPreviewDraft({ ...previewDraft, subjective_note: e.target.value })
+                }
+                data-testid="ai-preview-feeling"
+                placeholder="（気持ちや体調のメモがあればここに入ります）"
+                className="w-full rounded-2xl border border-[#CFE0DD] bg-white p-3 text-sm leading-relaxed text-[#334155]"
+              />
+            </div>
+
+            {/* Editable Attendance Status */}
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1.5">
+                登校・出勤のようす
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {dict.friendlyAttendance.map((att) => (
+                  <button
+                    key={att.value}
+                    type="button"
+                    onClick={() =>
+                      setPreviewDraft({
+                        ...previewDraft,
+                        attendance_status: att.value as AIStructuredDraft["attendance_status"],
+                      })
+                    }
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition ${
+                      previewDraft.attendance_status === att.value
+                        ? "bg-[#2A6F68] text-white"
+                        : "bg-white border border-[#DCE6E4] text-slate-600"
+                    }`}
+                  >
+                    {att.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* One-Tap Save Button */}
+            <div className="pt-1 space-y-2">
+              <button
+                type="button"
+                disabled={savingPreview}
+                onClick={handleSaveStructuredPreview}
+                data-testid="ai-confirm-save-btn"
+                className="w-full py-4 px-6 rounded-2xl bg-[#2A6F68] hover:bg-[#215B55] disabled:opacity-60 text-white text-base font-bold shadow-sm transition"
+              >
+                {savingPreview ? "保存しています…" : "この内容で記録をのこす"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <p className="text-center text-xs text-slate-500 flex items-center justify-center gap-1.5">
+          <Lock className="w-3.5 h-3.5 text-[#2A6F68]" />
+          記録は自動で守られています（外に公開されることはありません）
+        </p>
+
+        {errorMsg && (
+          <div className="rounded-2xl bg-[#FDF2F0] px-4 py-3 text-sm text-[#9E473B] text-center">
+            {errorMsg}
+          </div>
+        )}
+
+        {savedNotice && (
+          <div
+            data-testid="saved-reassurance-banner"
+            className="rounded-2xl bg-[#EDF5F4] px-4 py-3 text-sm font-bold text-[#2A6F68] flex items-center justify-center gap-2"
+          >
+            <Check className="w-4 h-4" />
+            記録を大切に保存しました。
+          </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* ACCORDION: Manual Item-by-Item Form (自分で項目ごとに書く ▾)       */}
+        {/* ================================================================= */}
+        <div className="pt-2 border-t border-[#EEF3F2]">
+          <button
+            type="button"
+            onClick={() => setShowManualAccordion((v) => !v)}
+            data-testid="manual-form-accordion-btn"
+            className="w-full flex items-center justify-between text-xs sm:text-sm font-semibold text-slate-500 hover:text-[#2A6F68] py-1"
+          >
+            <span>自分で項目ごとに書く</span>
+            {showManualAccordion ? (
+              <ChevronUp className="w-4 h-4" />
+            ) : (
+              <ChevronDown className="w-4 h-4" />
+            )}
+          </button>
+
+          {showManualAccordion && (
+            <form onSubmit={handleManualSubmit} className="mt-5 space-y-5 pt-2">
+              {/* 1. いつ？ */}
+              <div className="space-y-2">
+                <label className="block text-sm font-bold text-[#334155]">
+                  1. いつありましたか？
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={selectToday}
+                    className={`px-4 py-2 rounded-full text-xs sm:text-sm font-bold transition ${
+                      whenChoice === "today"
+                        ? "bg-[#2A6F68] text-white"
+                        : "bg-[#F2F6F5] text-[#334155] hover:bg-[#E5EEEC]"
+                    }`}
+                  >
+                    今日
+                  </button>
+                  <button
+                    type="button"
+                    onClick={selectYesterday}
+                    className={`px-4 py-2 rounded-full text-xs sm:text-sm font-bold transition ${
+                      whenChoice === "yesterday"
+                        ? "bg-[#2A6F68] text-white"
+                        : "bg-[#F2F6F5] text-[#334155] hover:bg-[#E5EEEC]"
+                    }`}
+                  >
+                    きのう
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWhenChoice("custom")}
+                    className={`px-4 py-2 rounded-full text-xs sm:text-sm font-bold transition ${
+                      whenChoice === "custom"
+                        ? "bg-[#2A6F68] text-white"
+                        : "bg-[#F2F6F5] text-[#334155] hover:bg-[#E5EEEC]"
+                    }`}
+                  >
+                    日時をえらぶ
+                  </button>
+                </div>
+
+                {whenChoice === "custom" && (
+                  <input
+                    type="datetime-local"
+                    value={occurredAt}
+                    onChange={(e) => setOccurredAt(e.target.value)}
+                    className="w-full sm:w-auto rounded-2xl border border-[#D4DFDC] bg-[#FAF9F6] px-4 py-2 text-sm text-[#334155]"
+                  />
+                )}
+              </div>
+
+              {/* 2. どこで？ */}
+              <div className="space-y-2">
+                <label className="block text-sm font-bold text-[#334155]">
+                  2. どこでありましたか？
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {dict.locationTags.map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setSelectedPlace(tag)}
+                      className={`px-3.5 py-2 rounded-full text-xs sm:text-sm font-semibold transition ${
+                        selectedPlace === tag
+                          ? "bg-[#2A6F68] text-white"
+                          : "bg-[#F2F6F5] text-[#334155] hover:bg-[#E5EEEC]"
+                      }`}
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+
+                {selectedPlace === "その他" && (
+                  <input
+                    type="text"
+                    value={customPlace}
+                    onChange={(e) => setCustomPlace(e.target.value)}
+                    placeholder="場所をメモ（例：音楽室、公園、昇降口など）"
+                    className="w-full rounded-2xl border border-[#D4DFDC] bg-[#FAF9F6] px-4 py-2 text-sm text-[#334155]"
+                  />
+                )}
+              </div>
+
+              {/* 3. なにがあった？ */}
+              <div className="space-y-2">
+                <label className="block text-sm font-bold text-[#334155]">
+                  3. なにがありましたか？
+                </label>
+                <textarea
+                  rows={3}
+                  value={memoText}
+                  onChange={(e) => setMemoText(e.target.value)}
+                  data-testid="simple-memo-input"
+                  placeholder={dict.memoPlaceholder}
+                  className="w-full rounded-2xl border border-[#D4DFDC] bg-[#FCFBF9] p-3.5 text-sm leading-relaxed text-[#334155]"
+                />
+
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowMoreOptions((v) => !v)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[#2A6F68] hover:underline py-1"
+                  >
+                    {showMoreOptions ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                    気持ち・体調や、お休みのようすも書き添える（任意）
+                  </button>
+
+                  {showMoreOptions && (
+                    <div className="mt-2 rounded-2xl bg-[#F8FAF9] border border-[#E4ECEA] p-4 space-y-3">
+                      <textarea
+                        rows={2}
+                        value={feelingText}
+                        onChange={(e) => setFeelingText(e.target.value)}
+                        placeholder={dict.feelingPlaceholder}
+                        className="w-full rounded-xl border border-[#D4DFDC] bg-white p-2.5 text-xs sm:text-sm text-[#334155]"
+                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <select
+                          value={attendanceStatus}
+                          onChange={(e) => setAttendanceStatus(e.target.value)}
+                          className="w-full rounded-xl border border-[#D4DFDC] bg-white px-3 py-2 text-xs sm:text-sm text-[#334155]"
+                        >
+                          {dict.friendlyAttendance.map((a) => (
+                            <option key={a.value} value={a.value}>
+                              {a.label}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={reporterRole}
+                          onChange={(e) => setReporterRole(e.target.value)}
+                          className="w-full rounded-xl border border-[#D4DFDC] bg-white px-3 py-2 text-xs sm:text-sm text-[#334155]"
+                        >
+                          {dict.friendlyRoles.map((r) => (
+                            <option key={r.value} value={r.value}>
+                              {r.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <input
+                        type="text"
+                        value={involvedParties}
+                        onChange={(e) => setInvolvedParties(e.target.value)}
+                        placeholder="相手のイニシャル（任意：例 Aさん）"
+                        className="w-full rounded-xl border border-[#D4DFDC] bg-white px-3 py-2 text-xs sm:text-sm text-[#334155]"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 4. 写真添付 */}
+              <div>
+                {!manualAttachment ? (
+                  <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[#F2F6F5] hover:bg-[#E5EEEC] text-xs sm:text-sm font-semibold text-[#334155] cursor-pointer transition">
+                    <Camera className="w-4 h-4 text-[#2A6F68]" />
+                    <span>{dict.photoButtonLabel}</span>
+                    <input
+                      type="file"
+                      accept=".png,.jpg,.jpeg,.webp,.pdf,.wav,.webm,.ogg"
+                      onChange={(e) => setManualAttachment(e.target.files?.[0] || null)}
+                      className="hidden"
+                    />
+                  </label>
+                ) : (
+                  <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-[#EDF5F4] text-xs text-[#2A6F68] font-medium">
+                    <Camera className="w-4 h-4 shrink-0" />
+                    <span className="truncate max-w-[220px]">{manualAttachment.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setManualAttachment(null)}
+                      className="p-0.5 rounded-full hover:bg-white/70"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={submittingManual}
+                data-testid="vault-submit-btn"
+                className="w-full py-3.5 px-6 rounded-2xl bg-[#2A6F68] hover:bg-[#215B55] disabled:opacity-60 text-white text-sm sm:text-base font-bold transition"
+              >
+                {submittingManual ? "保存しています…" : "この内容で記録をのこす"}
+              </button>
+            </form>
+          )}
+        </div>
       </section>
 
-      {/* Clean Diary / Timeline */}
+      {/* ===================================================================== */}
+      {/* DIARY / TIMELINE                                                      */}
+      {/* ===================================================================== */}
       <section className="space-y-4">
         <div className="flex items-center justify-between px-1">
           <h2 className="text-base font-bold text-[#334155]">
@@ -417,7 +873,6 @@ export default function EvidenceVault({
                 data-testid={`diary-card-${rec.sequence_no}`}
                 className="bg-white rounded-3xl border border-[#EAEFED] p-5 sm:p-6 space-y-3.5 shadow-[0_2px_12px_rgba(15,23,42,0.02)]"
               >
-                {/* Gentle Meta Row */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-bold text-[#334155]">
@@ -442,12 +897,10 @@ export default function EvidenceVault({
                   )}
                 </div>
 
-                {/* Main Diary Text */}
                 <p className="text-[15px] leading-7 text-[#334155] whitespace-pre-wrap">
                   {rec.objective_fact}
                 </p>
 
-                {/* Optional Feeling Memo */}
                 {rec.subjective_note && (
                   <div className="rounded-2xl bg-[#FAF8F4] px-4 py-3 text-sm text-slate-600 leading-relaxed">
                     <span className="font-semibold text-slate-700">気持ち・ようす：</span>
@@ -455,7 +908,6 @@ export default function EvidenceVault({
                   </div>
                 )}
 
-                {/* Photo / Audio Attachment */}
                 {fileUrl && rec.attachment_mime?.startsWith("image/") && (
                   <div className="pt-1">
                     <img

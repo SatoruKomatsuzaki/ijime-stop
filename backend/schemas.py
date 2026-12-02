@@ -148,3 +148,21 @@ class CertifiedOrganizationOut(BaseModel):
     verified_at_iso: str
 
     model_config = {"from_attributes": True}
+
+
+class AIStructureRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=6000)
+    domain_mode: str = Field(default="school", pattern="^(school|workplace)$")
+    client_now_iso: Optional[str] = None
+
+
+class AIStructureResponse(BaseModel):
+    occurred_at: str
+    location: str
+    reporter_role: str
+    involved_parties: str
+    objective_fact: str
+    subjective_note: str
+    attendance_status: str
+    engine_used: str
+

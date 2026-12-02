@@ -115,6 +115,17 @@ export interface CertifiedOrganization {
   verified_at_iso: string;
 }
 
+export interface AIStructuredDraft {
+  occurred_at: string;
+  location: string;
+  reporter_role: "victim" | "witness_peer" | "staff_witness" | "guardian";
+  involved_parties: string;
+  objective_fact: string;
+  subjective_note: string;
+  attendance_status: "normal" | "separate_room" | "absent";
+  engine_used: "gemini" | "rule_based";
+}
+
 async function handleJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
     let errText = `API Error (${res.status})`;
@@ -251,6 +262,19 @@ export async function fetchPublicShareBundle(token: string): Promise<SharedBundl
 export async function fetchSafeIndex(mode: DomainMode): Promise<CertifiedOrganization[]> {
   const res = await fetch(`${API_BASE_URL}/api/safe-index?mode=${mode}`, {
     cache: "no-store",
+  });
+  return handleJson(res);
+}
+
+export async function structureMemoWithAI(payload: {
+  text: string;
+  domain_mode: DomainMode;
+  client_now_iso?: string;
+}): Promise<AIStructuredDraft> {
+  const res = await fetch(`${API_BASE_URL}/api/ai/structure`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
   });
   return handleJson(res);
 }

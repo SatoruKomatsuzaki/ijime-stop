@@ -103,6 +103,23 @@ class BackendVerificationTest(unittest.TestCase):
         self.assertNotIn(b"GPS_HOME_SECRET", cleaned)
         self.assertTrue(cleaned.startswith(b"\xff\xd8"))
 
+        # 9. AI Structuring Endpoint (Rule-based fallback without GEMINI_API_KEY)
+        ai_res = client.post(
+            "/api/ai/structure",
+            json={
+                "text": "今日2時間目の休み時間にトイレを上から覗かれて怖かった、保健室に行った",
+                "domain_mode": "school",
+                "client_now_iso": "2026-12-02T13:05:00+09:00",
+            },
+        )
+        self.assertEqual(ai_res.status_code, 200)
+        ai_data = ai_res.json()
+        self.assertEqual(ai_data["occurred_at"], "2026-12-02T10:25")
+        self.assertEqual(ai_data["location"], "トイレ")
+        self.assertEqual(ai_data["attendance_status"], "separate_room")
+        self.assertIn("覗かれた", ai_data["objective_fact"])
+        self.assertIn("怖かった", ai_data["subjective_note"])
+
 
 if __name__ == "__main__":
     unittest.main()

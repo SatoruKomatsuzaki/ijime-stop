@@ -10,9 +10,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
+from ai_structurer import structure_free_text
 from database import Base, SessionLocal, engine, get_db
 from models import CertifiedOrganization, EvidenceRecord, OrganizationReport, ShareToken
 from schemas import (
+    AIStructureRequest,
+    AIStructureResponse,
     CertifiedOrganizationOut,
     ChainBlockCheck,
     ChainVerificationOut,
@@ -297,6 +300,19 @@ def health_check():
         "port": 8001,
         "anti_vigilante_policy": "enabled_no_public_doxxing",
     }
+
+
+@app.post("/api/ai/structure", response_model=AIStructureResponse)
+def ai_structure_memo(payload: AIStructureRequest):
+    clean_text = payload.text.strip()
+    if not clean_text:
+        raise HTTPException(status_code=400, detail="整理するテキストを入力してください。")
+    structured = structure_free_text(
+        text=clean_text,
+        domain_mode=payload.domain_mode,
+        client_now_iso=payload.client_now_iso,
+    )
+    return structured
 
 
 @app.post("/api/demo/seed")
