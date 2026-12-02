@@ -76,6 +76,10 @@ export default function HomePage() {
   const [sampleGuideOpen, setSampleGuideOpen] = useState<boolean>(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState<boolean>(false);
   const [clearingAll, setClearingAll] = useState<boolean>(false);
+  const [jumpTarget, setJumpTarget] = useState<{
+    recordId: number;
+    seq: number;
+  } | null>(null);
   const [gentleToast, setGentleToast] = useState<string | null>(null);
 
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -589,6 +593,8 @@ export default function HomePage() {
                 onRecordCreated={() => refreshAllData(mode)}
                 onAliasesChanged={() => fetchPersonAliases().then(setPersonAliases)}
                 onOpenSampleGuide={() => setSampleGuideOpen(true)}
+                jumpTarget={jumpTarget}
+                onJumpComplete={() => setJumpTarget(null)}
               />
             )}
 
@@ -603,6 +609,13 @@ export default function HomePage() {
                 safeOrgs={safeOrgs}
                 onChanged={() => refreshAllData(mode)}
                 onSharesUpdated={() => fetchShareTokens(mode).then(setShareTokens)}
+                onJumpToRecord={(recordId) => {
+                  setActiveTab("record");
+                  setJumpTarget((prev) => ({
+                    recordId,
+                    seq: (prev?.seq ?? 0) + 1,
+                  }));
+                }}
               />
             )}
           </main>

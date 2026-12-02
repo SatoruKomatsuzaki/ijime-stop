@@ -47,6 +47,8 @@ interface EvidenceVaultProps {
   onRecordCreated: (rec: EvidenceRecord) => void;
   onAliasesChanged?: () => void;
   onOpenSampleGuide?: () => void;
+  jumpTarget?: { recordId: number; seq: number } | null;
+  onJumpComplete?: () => void;
 }
 
 // Minimal Web Speech API TypeScript declarations
@@ -102,6 +104,8 @@ export default function EvidenceVault({
   onRecordCreated,
   onAliasesChanged,
   onOpenSampleGuide,
+  jumpTarget,
+  onJumpComplete,
 }: EvidenceVaultProps) {
   const dict = DOMAIN_CONFIG[mode];
 
@@ -134,6 +138,8 @@ export default function EvidenceVault({
   const [editAliasInput, setEditAliasInput] = useState<string>("");
   const [editRoleInput, setEditRoleInput] = useState<PersonRole>("target");
   const [selectedAliasFilter, setSelectedAliasFilter] = useState<string | null>(null);
+  const [highlightedRecordId, setHighlightedRecordId] = useState<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
 
@@ -187,9 +193,12 @@ export default function EvidenceVault({
     setPreviewDraft(null);
   }, [mode]);
 
-  // Cleanup speech recognition on unmount
+  // Cleanup speech recognition & highlight timer on unmount
   useEffect(() => {
     return () => {
+      if (highlightTimerRef.current) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
       if (recognitionRef.current) {
         try {
           recognitionRef.current.stop();
@@ -199,6 +208,34 @@ export default function EvidenceVault({
       }
     };
   }, []);
+
+  // Smoothly scroll & softly highlight target record card when jumping from A4 Report
+  useEffect(() => {
+    if (!jumpTarget) return;
+    const targetId = jumpTarget.recordId;
+    setSelectedAliasFilter(null);
+    setHighlightedRecordId(targetId);
+
+    if (highlightTimerRef.current) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+
+    const scrollTimer = window.setTimeout(() => {
+      const el = document.getElementById(`record-card-${targetId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      onJumpComplete?.();
+    }, 60);
+
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedRecordId((curr) => (curr === targetId ? null : curr));
+    }, 2600);
+
+    return () => {
+      window.clearTimeout(scrollTimer);
+    };
+  }, [jumpTarget, onJumpComplete]);
 
   const toggleVoiceInput = () => {
     setSpeechNotice(null);
@@ -518,6 +555,12 @@ export default function EvidenceVault({
     mode === "school"
       ? "今日あったことを、普段通りの呼び名でそのまま話したり書いてみてください（例：今日2時間目の休み時間に田中くんにトイレを覗かれて怖かった、保健室に行った）"
       : "今日あったことを、そのまま話したり書いてみてください（例：今朝の会議室で山田課長から机を叩かれて怒鳴られて動悸がした）";
+
+  // Chronological oldest-first index (No.1, No.2...) matching EscalationReport 1-to-1
+  const chronologicalNoMap = new Map<number, number>();
+  records.forEach((r, idx) => {
+    chronologicalNoMap.set(r.id, idx + 1);
+  });
 
   const allDiaryRecords = [...records].reverse();
   const diaryRecords = selectedAliasFilter
@@ -1542,15 +1585,28 @@ export default function EvidenceVault({
           {diaryRecords.map((rec) => {
             const roleItem = dict.friendlyRoles.find((r) => r.value === rec.reporter_role);
             const attItem = dict.friendlyAttendance.find((a) => a.value === rec.attendance_status);
+            const recordNo = chronologicalNoMap.get(rec.id) ?? rec.sequence_no;
+            const isHighlighted = highlightedRecordId === rec.id;
 
             return (
               <article
                 key={rec.id}
-                data-testid={`diary-card-${rec.sequence_no}`}
-                className="bg-white rounded-3xl border border-[#EAEFED] p-5 sm:p-6 space-y-3.5 shadow-[0_2px_12px_rgba(15,23,42,0.02)]"
+                id={`record-card-${rec.id}`}
+                data-testid={`diary-card-${recordNo}`}
+                className={`rounded-3xl border p-5 sm:p-6 space-y-3.5 transition-all duration-500 ${
+                  isHighlighted
+                    ? "bg-[#F4FAF8] border-[#2A6F68]/50 ring-2 ring-[#2A6F68] shadow-[0_8px_28px_rgba(42,111,104,0.14)]"
+                    : "bg-white border-[#EAEFED] shadow-[0_2px_12px_rgba(15,23,42,0.02)]"
+                }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      data-testid={`record-no-badge-${recordNo}`}
+                      className="px-2 py-0.5 rounded-md bg-[#F2F6F5] border border-[#DCE7E5] font-mono text-[11px] font-bold text-[#2A6F68]"
+                    >
+                      No.{recordNo}
+                    </span>
                     <span className="text-sm font-bold text-[#334155]">
                       {formatFriendlyDate(rec.occurred_at)}
                     </span>

@@ -50,6 +50,9 @@ export default function SampleShowcaseView({
   const [subTab, setSubTab] = useState<SampleSubTab>("diary");
   const [bundle, setBundle] = useState<SampleShowcaseBundle | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [highlightedSampleId, setHighlightedSampleId] = useState<number | null>(
+    null
+  );
 
   useEffect(() => {
     let active = true;
@@ -65,6 +68,25 @@ export default function SampleShowcaseView({
       active = false;
     };
   }, [mode]);
+
+  const sampleNoMap = new Map<number, number>();
+  (bundle?.evidence_records || []).forEach((r, idx) => {
+    sampleNoMap.set(r.id, idx + 1);
+  });
+
+  const handleSampleJumpToRecord = (recordId: number) => {
+    setSubTab("diary");
+    setHighlightedSampleId(recordId);
+    window.setTimeout(() => {
+      const el = document.getElementById(`record-card-${recordId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 60);
+    window.setTimeout(() => {
+      setHighlightedSampleId((curr) => (curr === recordId ? null : curr));
+    }, 2600);
+  };
 
   const sampleRecords = bundle ? [...bundle.evidence_records].reverse() : [];
   const sampleReports = bundle?.organization_reports || [];
@@ -213,14 +235,24 @@ export default function SampleShowcaseView({
                   const attItem = dict.friendlyAttendance.find(
                     (a) => a.value === rec.attendance_status
                   );
+                  const recordNo = sampleNoMap.get(rec.id) ?? rec.sequence_no;
+                  const isHighlighted = highlightedSampleId === rec.id;
 
                   return (
                     <article
                       key={rec.id}
-                      className="bg-white rounded-3xl border border-[#EAEFED] p-5 sm:p-6 space-y-3.5 shadow-[0_2px_12px_rgba(15,23,42,0.02)]"
+                      id={`record-card-${rec.id}`}
+                      className={`rounded-3xl border p-5 sm:p-6 space-y-3.5 transition-all duration-500 ${
+                        isHighlighted
+                          ? "bg-[#F4FAF8] border-[#2A6F68]/50 ring-2 ring-[#2A6F68] shadow-[0_8px_28px_rgba(42,111,104,0.14)]"
+                          : "bg-white border-[#EAEFED] shadow-[0_2px_12px_rgba(15,23,42,0.02)]"
+                      }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-md bg-[#F2F6F5] border border-[#DCE7E5] font-mono text-[11px] font-bold text-[#2A6F68]">
+                            No.{recordNo}
+                          </span>
                           <span className="text-sm font-bold text-[#334155]">
                             {formatFriendlySampleDate(rec.occurred_at)}
                           </span>
@@ -372,6 +404,7 @@ export default function SampleShowcaseView({
                 riskSummary={bundle.risk_summary}
                 chainVerification={bundle.chain_verification}
                 overrideAliases={bundle.person_aliases}
+                onJumpToRecord={handleSampleJumpToRecord}
               />
             </div>
           )}

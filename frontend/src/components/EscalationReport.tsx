@@ -34,6 +34,7 @@ interface EscalationReportProps {
   chainVerification: ChainVerification | null;
   overrideAliases?: PersonAliasItem[];
   onClose?: () => void;
+  onJumpToRecord?: (recordId: number) => void;
 }
 
 /**
@@ -49,6 +50,7 @@ export default function EscalationReport({
   chainVerification,
   overrideAliases,
   onClose,
+  onJumpToRecord,
 }: EscalationReportProps) {
   const dict = DOMAIN_CONFIG[mode];
 
@@ -423,7 +425,9 @@ export default function EscalationReport({
                 </tr>
               </thead>
               <tbody>
-                {records.map((rec) => (
+                {records.map((rec, idx) => {
+                  const recordNo = idx + 1;
+                  return (
                   <tr key={rec.id} className="align-top break-inside-avoid">
                     <td className="border border-[#D8E4E2] p-2 space-y-0.5">
                       <div className="font-bold text-[#334155]">
@@ -462,14 +466,32 @@ export default function EscalationReport({
                       </div>
                     </td>
                     <td className="border border-[#D8E4E2] p-2 font-mono text-[10px] break-all space-y-0.5 text-slate-500">
-                      <div className="font-sans font-bold text-[#334155]">
-                        No.{rec.sequence_no}
+                      <div>
+                        {onJumpToRecord ? (
+                          <button
+                            type="button"
+                            onClick={() => onJumpToRecord(rec.id)}
+                            data-testid={`report-jump-no-${recordNo}`}
+                            title={`「これまでの記録」の No.${recordNo} カードへ移動する`}
+                            className="inline-flex items-center gap-1 font-sans text-[11px] font-bold text-[#2A6F68] underline decoration-[#2A6F68]/50 underline-offset-2 hover:text-[#1D534D] hover:bg-[#EDF5F4] px-1.5 py-0.5 -ml-1.5 rounded-md transition cursor-pointer print:text-[#334155] print:no-underline print:bg-transparent print:p-0 print:m-0"
+                          >
+                            <span>No.{recordNo}</span>
+                            <span className="text-[9px] font-normal text-[#2A6F68]/80 print:hidden">
+                              ↗
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="font-sans font-bold text-[#334155]">
+                            No.{recordNo}
+                          </span>
+                        )}
                       </div>
                       <div>今回: {rec.current_hash.slice(0, 14)}...</div>
                       <div>前回: {rec.prev_hash.slice(0, 14)}...</div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {records.length === 0 && (
                   <tr>
                     <td
@@ -750,7 +772,9 @@ export default function EscalationReport({
                 </tr>
               </thead>
               <tbody>
-                {records.map((rec) => (
+                {records.map((rec, idx) => {
+                  const recordNo = idx + 1;
+                  return (
                   <tr key={rec.id} className="align-top break-inside-avoid">
                     <td className="border border-slate-300 p-2 space-y-0.5">
                       <div className="font-mono font-bold">
@@ -787,14 +811,32 @@ export default function EscalationReport({
                       <div>{rec.subjective_note || "—"}</div>
                     </td>
                     <td className="border border-slate-300 p-2 font-mono text-[10px] break-all space-y-1 text-slate-600">
-                      <div className="font-bold text-slate-900">
-                        No.{rec.sequence_no}
+                      <div>
+                        {onJumpToRecord ? (
+                          <button
+                            type="button"
+                            onClick={() => onJumpToRecord(rec.id)}
+                            data-testid={`report-jump-no-${recordNo}`}
+                            title={`「これまでの記録」の No.${recordNo} カードへ移動する`}
+                            className="inline-flex items-center gap-1 font-sans text-[11px] font-bold text-[#2A6F68] underline decoration-[#2A6F68]/50 underline-offset-2 hover:text-[#1D534D] hover:bg-[#EDF5F4] px-1.5 py-0.5 -ml-1.5 rounded-md transition cursor-pointer print:text-slate-900 print:no-underline print:bg-transparent print:p-0 print:m-0"
+                          >
+                            <span>No.{recordNo}</span>
+                            <span className="text-[9px] font-normal text-[#2A6F68]/80 print:hidden">
+                              ↗
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="font-bold text-slate-900">
+                            No.{recordNo}
+                          </span>
+                        )}
                       </div>
                       <div>今回: {rec.current_hash}</div>
                       <div>前回: {rec.prev_hash.slice(0, 20)}...</div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {records.length === 0 && (
                   <tr>
                     <td

@@ -53,6 +53,7 @@ interface InactionTrackerProps {
   safeOrgs: CertifiedOrganization[];
   onChanged: () => void;
   onSharesUpdated: () => void;
+  onJumpToRecord?: (recordId: number) => void;
 }
 
 export default function InactionTracker({
@@ -65,6 +66,7 @@ export default function InactionTracker({
   safeOrgs,
   onChanged,
   onSharesUpdated,
+  onJumpToRecord,
 }: InactionTrackerProps) {
   const dict = DOMAIN_CONFIG[mode];
 
@@ -236,6 +238,7 @@ export default function InactionTracker({
         riskSummary={riskSummary}
         chainVerification={chainVerification}
         onClose={() => setShowOfficialReport(false)}
+        onJumpToRecord={onJumpToRecord}
       />
     );
   }
