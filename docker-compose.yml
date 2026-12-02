@@ -3,16 +3,18 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: iijime-backend
+    container_name: and-you-api
     ports:
       - "8001:8001"
     environment:
+      - APP_ENV=${APP_ENV:-development}
       - ENVIRONMENT=${ENVIRONMENT:-development}
       - PORT=8001
       - IIJIME_DATA_DIR=/data
       - CORS_ORIGINS=http://localhost:3001,http://127.0.0.1:3001
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:-local-docker-jwt-secret-change-in-production}
+      - DATA_ENCRYPTION_KEY=${DATA_ENCRYPTION_KEY:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
     volumes:
       - iijime_backend_data:/data
@@ -36,7 +38,7 @@ services:
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8001}
         NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${NEXT_PUBLIC_GOOGLE_CLIENT_ID:-}
-    container_name: iijime-frontend
+    container_name: and-you-web
     ports:
       - "3001:3001"
     environment:

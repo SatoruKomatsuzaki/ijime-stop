@@ -1,6 +1,6 @@
-# momy &（安心のきろくノート）
+# & you｜安心のきろくノート
 
-いじめ・ハラスメントに悩む本人や家族が、スマホやPCを開いて**10秒で安心して記録でき、いざという時は管理職・教育委員会・労働基準監督署・弁護士にそのまま提出できる客観A4レポートを自動作成する**オープンソース・フリーWebプラットフォームです。
+学校や職場でのいじめ・ハラスメントに悩む**子ども・保護者・社会人など誰もが、スマホやPCを開いて10秒で安心して記録でき、必要なときは先生・相談窓口・教育委員会・労働基準監督署・弁護士にそのまま渡せるA4相談シート／公式レポートを作成できる**オープンソース・フリーWebプラットフォームです。
 
 > **プライバシー完全分離 ＆ 私刑排除ポリシー**  
 > - **Googleログイン ＋ JWT認証によるアカウント単位のデータ完全分離**: 記録・写真・音声・相談履歴・SHA-256ハッシュチェーンはすべてログインユーザーごとに独立保護され、他のユーザーからは一切閲覧できません。  
@@ -48,10 +48,11 @@
 
 | 変数名 | 説明 |
 | :--- | :--- |
-| `ENVIRONMENT` | `development`（ローカル開発）または `production`（本番：開発用ログインおよび `/docs` を完全無効化） |
+| `APP_ENV` | `development`（ローカル開発）または `production`（本番：開発用ログインおよび `/docs` を完全無効化） |
 | `GOOGLE_CLIENT_ID` | Google Cloud Console で発行した **OAuth 2.0 クライアントID（ウェブアプリケーション）** |
 | `JWT_SECRET_KEY` | JWT署名用のランダム秘密鍵（本番環境では32バイト以上の乱数文字列を必須指定） |
-| `CORS_ORIGINS` | 許可するフロントエンドオリジン（カンマ区切り。`http://localhost:3001` は常時許可） |
+| `DATA_ENCRYPTION_KEY` | 人物実名カラム（`person_aliases.real_name`）のFernet対称暗号化鍵（本番必須・ローカル未設定時は自動生成） |
+| `CORS_ORIGINS` | 許可するフロントエンドオリジン（カンマ区切り。本番時は指定オリジンのみ許可） |
 | `GEMINI_API_KEY` | （任意）設定時は `gemini-2.5-flash` で高精度構造化、未設定時は内蔵ルールベースパーサーで無料動作 |
 
 ### Frontend (`frontend/.env.local` — テンプレート: `frontend/.env.example`)
@@ -64,7 +65,7 @@
 > **Google OAuth クライアントIDの作成メモ（GCP Console）**  
 > 1. Google Cloud Console ＞「APIとサービス」＞「認証情報」＞「認証情報を作成」＞「OAuth クライアント ID」を選択。  
 > 2. アプリケーションの種類で **「ウェブ アプリケーション」** を選択。  
-> 3. **「承認済みの JavaScript 生成元」** にローカル用 `http://localhost:3001` およびデプロイ後の Cloud Run Frontend URL（例：`https://ijime-frontend-xxxx.run.app`）を追加。  
+> 3. **「承認済みの JavaScript 生成元」** にローカル用 `http://localhost:3001` およびデプロイ後の Cloud Run Frontend URL（例：`https://and-you-web-xxxx.run.app`）を追加。  
 > 4. 発行されたクライアントIDを `GOOGLE_CLIENT_ID` と `NEXT_PUBLIC_GOOGLE_CLIENT_ID` の両方に設定します。
 
 ---

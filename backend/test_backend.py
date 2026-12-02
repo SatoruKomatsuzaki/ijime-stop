@@ -695,9 +695,10 @@ class MultiUserIsolationAndSecurityTest(unittest.TestCase):
 
     def test_zero_start_sample_showcase_and_clear_all(self):
         with TestClient(app) as client:
-            # 1. Default local account (demo@momy-and.local) MUST start with 0 records (never auto-seeded!)
+            # 1. Default local account (demo@and-you.local) MUST start with 0 records (never auto-seeded!)
             default_login = client.post("/api/auth/dev-login", json={})
             self.assertEqual(default_login.status_code, 200)
+            self.assertEqual(default_login.json()["user"]["email"], "demo@and-you.local")
             def_headers = {
                 "Authorization": f"Bearer {default_login.json()['access_token']}"
             }

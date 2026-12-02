@@ -545,7 +545,7 @@ export default function EscalationReport({
             )}
 
             <div className="pt-2 border-t border-[#E6EFED] text-[10px] text-slate-400 flex justify-between">
-              <span>momy &｜あんしん相談シート（作成日時記録つき）</span>
+              <span>&amp; you｜あんしん相談シート（作成日時記録つき）</span>
               <span className="font-mono">
                 確認コード: {chainVerification?.head_hash?.slice(0, 16) || "OK"}
               </span>
@@ -625,7 +625,7 @@ export default function EscalationReport({
 
             <div className="text-right text-xs space-y-0.5 font-mono text-slate-600">
               <div>作成日: {todayStr}</div>
-              <div>文書番号: MOMY-{mode.toUpperCase()}-{records.length}</div>
+              <div>文書番号: ANDYOU-{mode.toUpperCase()}-{records.length}</div>
               <div className="inline-flex items-center gap-1 text-[#2A6F68] font-bold">
                 <ShieldCheck className="w-3.5 h-3.5" />
                 SHA-256改ざん検証:{" "}
@@ -861,7 +861,7 @@ export default function EscalationReport({
               つきましては、本書面受領後<strong>7日以内</strong>に、（1）事実確認および組織的な対応体制、（2）本人が安心して過ごせるための安全確保策、（3）今後のご連絡窓口について、書面またはメールにてご回答くださいますようお願い申し上げます。
             </p>
             <div className="pt-2 border-t border-slate-200 text-[10px] text-slate-400 flex justify-between">
-              <span>momy &｜改ざん防止証跡レポート</span>
+              <span>&amp; you｜改ざん防止証跡レポート</span>
               <span className="font-mono">
                 Head: {chainVerification?.head_hash?.slice(0, 24) || "VERIFIED"}
                 ...

@@ -12,7 +12,7 @@ from cryptography.fernet import Fernet
 from PIL import Image
 
 # Isolate security test SQLite DB & storage from live backend server
-_SEC_TMP_DIR = tempfile.mkdtemp(prefix="momy_security_audit_")
+_SEC_TMP_DIR = tempfile.mkdtemp(prefix="and_you_security_audit_")
 os.environ["IIJIME_DATA_DIR"] = _SEC_TMP_DIR
 os.environ["APP_ENV"] = "development"
 os.environ["ENVIRONMENT"] = "development"
@@ -230,7 +230,7 @@ class ComprehensiveSecurityAuditTest(unittest.TestCase):
                 "APP_ENV": "production",
                 "JWT_SECRET_KEY": "prod-test-strong-jwt-secret-key-0123456789abcdef",
                 "DATA_ENCRYPTION_KEY": Fernet.generate_key().decode("ascii"),
-                "CORS_ORIGINS": "https://momy-and.a.run.app",
+                "CORS_ORIGINS": "https://and-you-web.a.run.app",
             },
         ):
             with TestClient(app) as client:
@@ -240,7 +240,7 @@ class ComprehensiveSecurityAuditTest(unittest.TestCase):
 
                 dev_custom = client.post(
                     "/api/auth/dev-login",
-                    json={"email": "demo@momy-and.local", "name": "Demo"},
+                    json={"email": "demo@and-you.local", "name": "Demo"},
                 )
                 self.assertEqual(dev_custom.status_code, 403)
 

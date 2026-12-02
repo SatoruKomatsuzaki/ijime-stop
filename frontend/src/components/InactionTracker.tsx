@@ -428,7 +428,7 @@ export default function InactionTracker({
                     type="text"
                     value={witnessLabel}
                     onChange={(e) => setWitnessLabel(e.target.value)}
-                    placeholder="お願いする相手（例：3年2組 〇〇さんのお母様）"
+                    placeholder="お願いする相手（例：3年2組 〇〇さんの保護者様・同僚の方）"
                     className="flex-1 rounded-xl border border-[#D4DFDC] bg-white px-3.5 py-2.5 text-sm text-[#334155]"
                   />
                   <button

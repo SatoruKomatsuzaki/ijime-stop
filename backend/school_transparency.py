@@ -30,7 +30,7 @@ _SLANDER_WORDS = ("死ね", "殺す", "クズ", "ゴミ人間", "バカ教師", 
 
 def compute_user_telemetry_hash(user_id: int) -> str:
     """One-way salted SHA-256 hash so telemetry cannot be reversed back to user_id."""
-    salt = os.getenv("JWT_SECRET_KEY", "momy-and-telemetry-default-salt-2026")
+    salt = os.getenv("JWT_SECRET_KEY", "and-you-telemetry-default-salt-2026")
     return hashlib.sha256(f"{salt}|school_telemetry_user:{user_id}".encode("utf-8")).hexdigest()
 
 
@@ -285,7 +285,7 @@ def seed_schools_and_transparency_if_empty(db: Session) -> None:
     if not seed_parent_user:
         seed_parent_user = User(
             google_sub="system:seed_parent",
-            email="seed-parent@momy-and.local",
+            email="seed-parent@and-you.local",
             name="地域保護者サポーター",
             created_at=now.isoformat(),
         )
@@ -295,7 +295,7 @@ def seed_schools_and_transparency_if_empty(db: Session) -> None:
     if not seed_edu_user:
         seed_edu_user = User(
             google_sub="system:seed_educator",
-            email="seed-educator@momy-and.local",
+            email="seed-educator@and-you.local",
             name="スクールカウンセラー・第三者評価員",
             created_at=now.isoformat(),
         )

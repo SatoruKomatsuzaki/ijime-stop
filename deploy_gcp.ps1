@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Deploy momy & Backend & Frontend to Google Cloud Run with Google OAuth + JWT isolation.
+  Deploy & you (and-you-api / and-you-web) to Google Cloud Run with Google OAuth + JWT isolation.
 
 .EXAMPLE
   .\deploy_gcp.ps1 -ProjectId "gen-lang-client-0681022550" -GoogleClientId "xxxx.apps.googleusercontent.com" -JwtSecretKey "your-strong-random-secret"
@@ -28,13 +28,13 @@ param(
     [string]$Environment = "production",
 
     [Parameter(Mandatory = $false)]
-    [string]$RepoName = "iijime-repo",
+    [string]$RepoName = "and-you-repo",
 
     [Parameter(Mandatory = $false)]
-    [string]$BackendService = "iijime-backend",
+    [string]$BackendService = "and-you-api",
 
     [Parameter(Mandatory = $false)]
-    [string]$FrontendService = "iijime-frontend",
+    [string]$FrontendService = "and-you-web",
 
     [Parameter(Mandatory = $false)]
     [string]$GcsBucket = ""
@@ -58,7 +58,7 @@ if (-not $DataEncryptionKey) {
 }
 
 Write-Host "=====================================================" -ForegroundColor Cyan
-Write-Host " momy & - GCP Cloud Run Deployment" -ForegroundColor Cyan
+Write-Host " & you - GCP Cloud Run Deployment" -ForegroundColor Cyan
 Write-Host " Project     : $ProjectId"
 Write-Host " Region      : $Region"
 Write-Host " Environment : $Environment"
@@ -76,7 +76,7 @@ if (-not $repoExists) {
     gcloud artifacts repositories create $RepoName `
         --repository-format=docker `
         --location=$Region `
-        --description="iijime SafeNote Sentry container images"
+        --description="& you (and-you) container images"
 }
 
 $ArBase = "$Region-docker.pkg.dev/$ProjectId/$RepoName"

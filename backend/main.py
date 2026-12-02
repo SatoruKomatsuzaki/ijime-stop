@@ -130,7 +130,7 @@ def _get_configured_cors_origins() -> List[str]:
 _HIDE_DOCS = is_production()
 
 app = FastAPI(
-    title="momy & API",
+    title="& you API",
     description="Google OAuth + JWT認証によるユーザー別完全分離型・あんしん記録保全API",
     version="2.0.0",
     lifespan=lifespan,
@@ -449,7 +449,7 @@ def _validate_active_share_token(db: Session, token: str) -> ShareToken:
 def health_check():
     return {
         "status": "ok",
-        "service": "momy & API",
+        "service": "& you API",
         "port": 8001,
         "environment": get_environment(),
     }
@@ -496,7 +496,7 @@ def dev_login(
         )
     security.check_rate_limit(request, scope="auth_dev", max_requests=30, window_seconds=60)
 
-    clean_email = payload.email.strip().lower() or "demo@momy-and.local"
+    clean_email = payload.email.strip().lower() or "demo@and-you.local"
     clean_name = payload.name.strip() or "ローカル確認用アカウント"
     user, _ = get_or_create_user(
         db,

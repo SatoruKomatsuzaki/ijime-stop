@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Deploy momy & Backend & Frontend to Google Cloud Run
+# Deploy & you (and-you-api / and-you-web) to Google Cloud Run
 # Usage:
 #   GOOGLE_CLIENT_ID="xxx.apps.googleusercontent.com" JWT_SECRET_KEY="secret" \
 #   ./deploy_gcp.sh [PROJECT_ID] [REGION] [OPTIONAL_GCS_BUCKET]
@@ -17,12 +17,12 @@ GEMINI_API_KEY="${GEMINI_API_KEY:-}"
 JWT_SECRET_KEY="${JWT_SECRET_KEY:-$(openssl rand -hex 32)}"
 DATA_ENCRYPTION_KEY="${DATA_ENCRYPTION_KEY:-$(openssl rand -base64 32 | tr '+/' '-_')}"
 
-REPO_NAME="iijime-repo"
-BACKEND_SERVICE="iijime-backend"
-FRONTEND_SERVICE="iijime-frontend"
+REPO_NAME="and-you-repo"
+BACKEND_SERVICE="and-you-api"
+FRONTEND_SERVICE="and-you-web"
 
 echo "====================================================="
-echo " momy & - GCP Cloud Run Deployment"
+echo " & you - GCP Cloud Run Deployment"
 echo " Project     : ${PROJECT_ID}"
 echo " Region      : ${REGION}"
 echo " Environment : ${ENVIRONMENT}"
@@ -39,7 +39,7 @@ if ! gcloud artifacts repositories describe "${REPO_NAME}" --location="${REGION}
   gcloud artifacts repositories create "${REPO_NAME}" \
     --repository-format=docker \
     --location="${REGION}" \
-    --description="iijime SafeNote Sentry container images"
+    --description="& you (and-you) container images"
 fi
 
 AR_BASE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}"
