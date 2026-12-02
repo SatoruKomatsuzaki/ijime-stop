@@ -46,6 +46,7 @@ class EvidenceRecordOut(BaseModel):
     sequence_no: int
     domain_mode: str
     source_type: str
+    record_type: str = "通常記録"
     recorded_at_iso: str
     occurred_at: str
     location: str
@@ -293,4 +294,78 @@ class SchoolDetailOut(BaseModel):
     telemetry: SchoolTelemetrySummaryOut
     official_actions: List[SchoolOfficialActionOut]
     published_notes: List[CommunityNoteOut]
+
+
+# ==============================================================================
+# Pattern A (Witness Invite) & Pattern B (Record Handoff Baton) Schemas
+# ==============================================================================
+class WitnessInviteCreate(BaseModel):
+    domain_mode: str = Field(default="school", pattern="^(school|workplace)$")
+    label: str = Field(..., min_length=1, max_length=200)
+    expires_hours: int = Field(default=168, ge=1, le=720)
+
+
+class WitnessInviteOut(BaseModel):
+    id: int
+    token: str
+    domain_mode: str
+    label: str
+    expires_at: str
+    is_used: bool
+    used_at: Optional[str] = None
+    created_at: str
+
+    model_config = {"from_attributes": True}
+
+
+class WitnessInvitePublicInfoOut(BaseModel):
+    is_valid: bool
+    is_used: bool
+    is_expired: bool
+    domain_mode: str
+    label: str
+    gentle_message: str
+
+
+class WitnessInviteSubmitRequest(BaseModel):
+    occurred_at: str = Field(..., min_length=4, max_length=40)
+    location: str = Field(..., min_length=1, max_length=200)
+    fact_text: str = Field(..., min_length=2, max_length=4000)
+    witness_name: str = Field(default="", max_length=120)
+
+
+class HandoffCreateRequest(BaseModel):
+    domain_mode: str = Field(default="school", pattern="^(school|workplace)$")
+    record_ids: List[int] = Field(..., min_length=1, max_length=50)
+    message: str = Field(default="", max_length=500)
+    expires_hours: int = Field(default=168, ge=1, le=720)
+
+
+class HandoffTokenOut(BaseModel):
+    id: int
+    token: str
+    domain_mode: str
+    record_count: int
+    message: str
+    expires_at: str
+    is_claimed: bool
+    claimed_at: Optional[str] = None
+    created_at: str
+
+
+class HandoffPublicPreviewOut(BaseModel):
+    is_valid: bool
+    is_claimed: bool
+    is_expired: bool
+    domain_mode: str
+    record_count: int
+    message: str
+    expires_at: str
+
+
+class HandoffClaimResultOut(BaseModel):
+    claimed: bool
+    imported_count: int
+    message: str
+
 

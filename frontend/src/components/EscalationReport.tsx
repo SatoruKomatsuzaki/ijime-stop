@@ -236,7 +236,11 @@ export default function EscalationReport({
                   <td className="border border-slate-300 p-2 space-y-0.5">
                     <div className="font-mono font-bold">{rec.occurred_at.replace("T", " ")}</div>
                     <div>場所: {rec.location}</div>
-                    <div className="text-slate-600">{getRoleShort(rec.reporter_role)}</div>
+                    {rec.record_type && rec.record_type !== "通常記録" ? (
+                      <div className="font-bold text-[#2A6F68]">【{rec.record_type}】</div>
+                    ) : (
+                      <div className="text-slate-600">{getRoleShort(rec.reporter_role)}</div>
+                    )}
                     {rec.involved_parties && (
                       <div className="text-slate-500">関与: {rec.involved_parties}</div>
                     )}

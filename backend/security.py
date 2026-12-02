@@ -203,24 +203,28 @@ def compute_evidence_hash(
     attendance_status: str,
     source_type: str,
     file_sha256: Optional[str],
+    record_type: str = "通常記録",
 ) -> str:
     """Compute deterministic per-user SHA-256 hash chain digest for an EvidenceRecord."""
+    payload_dict = {
+        "user_id": user_id,
+        "prev_hash": prev_hash,
+        "recorded_at_iso": recorded_at_iso,
+        "domain_mode": domain_mode,
+        "occurred_at": occurred_at,
+        "location": location,
+        "reporter_role": reporter_role,
+        "involved_parties": involved_parties,
+        "objective_fact": objective_fact,
+        "subjective_note": subjective_note,
+        "attendance_status": attendance_status,
+        "source_type": source_type,
+        "file_sha256": file_sha256 or "NONE",
+    }
+    if record_type and record_type != "通常記録":
+        payload_dict["record_type"] = record_type
     canonical = json.dumps(
-        {
-            "user_id": user_id,
-            "prev_hash": prev_hash,
-            "recorded_at_iso": recorded_at_iso,
-            "domain_mode": domain_mode,
-            "occurred_at": occurred_at,
-            "location": location,
-            "reporter_role": reporter_role,
-            "involved_parties": involved_parties,
-            "objective_fact": objective_fact,
-            "subjective_note": subjective_note,
-            "attendance_status": attendance_status,
-            "source_type": source_type,
-            "file_sha256": file_sha256 or "NONE",
-        },
+        payload_dict,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),

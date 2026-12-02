@@ -1,8 +1,11 @@
 import hashlib
+import json
 import os
 import secrets
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import List, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
@@ -29,10 +32,12 @@ from models import (
     EvidenceRecord,
     NoteVote,
     OrganizationReport,
+    RecordHandoffToken,
     School,
     SchoolOfficialAction,
     ShareToken,
     User,
+    WitnessInviteToken,
 )
 from schemas import (
     AIStructureRequest,
@@ -48,6 +53,10 @@ from schemas import (
     DevLoginRequest,
     EvidenceRecordOut,
     GoogleLoginRequest,
+    HandoffClaimResultOut,
+    HandoffCreateRequest,
+    HandoffPublicPreviewOut,
+    HandoffTokenOut,
     OrganizationReportCreate,
     OrganizationReportOut,
     OrganizationReportStatusUpdate,
@@ -63,6 +72,10 @@ from schemas import (
     StatutoryRiskSummary,
     UserOut,
     UserSettingsUpdate,
+    WitnessInviteCreate,
+    WitnessInviteOut,
+    WitnessInvitePublicInfoOut,
+    WitnessInviteSubmitRequest,
 )
 from school_transparency import (
     aggregate_school_telemetry,
@@ -161,6 +174,7 @@ def _verify_chain_for_user(db: Session, user_id: int, mode: str) -> ChainVerific
             attendance_status=rec.attendance_status,
             source_type=rec.source_type,
             file_sha256=rec.file_sha256,
+            record_type=rec.record_type,
         )
         content_ok = recalculated == rec.current_hash
 
@@ -214,7 +228,12 @@ def _compute_risk_for_user(db: Session, user_id: int, mode: str) -> StatutoryRis
     )
 
     total_ev = len(records)
-    witness_ev = sum(1 for r in records if r.reporter_role in ("witness_peer", "staff_witness"))
+    witness_ev = sum(
+        1
+        for r in records
+        if r.reporter_role in ("witness_peer", "staff_witness")
+        or (r.record_type and r.record_type != "通常記録")
+    )
     audio_ev = sum(1 for r in records if r.source_type in ("sentry_manual", "sentry_decibel"))
     sep_count = sum(1 for r in records if r.attendance_status == "separate_room")
     abs_count = sum(1 for r in records if r.attendance_status == "absent")
@@ -636,6 +655,7 @@ def delete_evidence(
             attendance_status=item.attendance_status,
             source_type=item.source_type,
             file_sha256=item.file_sha256,
+            record_type=item.record_type,
         )
         prev_h = item.current_hash
 
@@ -1093,6 +1113,407 @@ def create_school_official_action(
     db.commit()
     db.refresh(action)
     return action
+
+
+# ==============================================================================
+# PATTERN A: WITNESS INVITE LINK ENDPOINTS (当事者 -> 信頼できる保護者)
+# ==============================================================================
+def _is_iso_expired(expires_iso: str) -> bool:
+    now = datetime.now(JST)
+    try:
+        exp_dt = datetime.fromisoformat(expires_iso)
+        if exp_dt.tzinfo is None:
+            exp_dt = exp_dt.replace(tzinfo=JST)
+        return now > exp_dt
+    except ValueError:
+        return False
+
+
+@app.get("/api/witness/invites", response_model=List[WitnessInviteOut])
+def list_witness_invites(
+    mode: str = Query(default="school", pattern="^(school|workplace)$"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(WitnessInviteToken)
+        .filter(
+            WitnessInviteToken.owner_user_id == current_user.id,
+            WitnessInviteToken.domain_mode == mode,
+        )
+        .order_by(WitnessInviteToken.id.desc())
+        .all()
+    )
+
+
+@app.post("/api/witness/invites", response_model=WitnessInviteOut)
+def create_witness_invite(
+    payload: WitnessInviteCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    now = datetime.now(JST).replace(microsecond=0)
+    expires = now + timedelta(hours=payload.expires_hours)
+    token_str = f"wit_{secrets.token_urlsafe(20)}"
+    inv = WitnessInviteToken(
+        token=token_str,
+        owner_user_id=current_user.id,
+        domain_mode=payload.domain_mode,
+        label=payload.label.strip(),
+        expires_at=expires.isoformat(),
+        is_used=False,
+        used_at=None,
+        created_at=now.isoformat(),
+    )
+    db.add(inv)
+    db.commit()
+    db.refresh(inv)
+    return inv
+
+
+@app.get("/api/witness/invites/{token}", response_model=WitnessInvitePublicInfoOut)
+def get_witness_invite_public_info(token: str, db: Session = Depends(get_db)):
+    inv = db.query(WitnessInviteToken).filter(WitnessInviteToken.token == token.strip()).first()
+    if not inv:
+        raise HTTPException(status_code=404, detail="このリンクは見つかりません。")
+
+    expired = _is_iso_expired(inv.expires_at)
+    is_valid = (not inv.is_used) and (not expired)
+    return WitnessInvitePublicInfoOut(
+        is_valid=is_valid,
+        is_used=inv.is_used,
+        is_expired=expired,
+        domain_mode=inv.domain_mode,
+        label=inv.label,
+        gentle_message=(
+            "お子さまから聞いたことや見かけた出来事があれば、わかる範囲でそっと教えてください。"
+            "送信された内容は、依頼されたご家庭の非公開ノートにだけ安全に届きます。"
+        ),
+    )
+
+
+@app.post("/api/witness/invites/{token}/submit")
+def submit_witness_invite_memo(
+    token: str,
+    payload: WitnessInviteSubmitRequest,
+    db: Session = Depends(get_db),
+):
+    inv = db.query(WitnessInviteToken).filter(WitnessInviteToken.token == token.strip()).first()
+    if not inv:
+        raise HTTPException(status_code=404, detail="このリンクは見つかりません。")
+    if inv.is_used:
+        raise HTTPException(
+            status_code=403,
+            detail="この目撃メモリンクはすでに送信済みのため使用できません。",
+        )
+    if _is_iso_expired(inv.expires_at):
+        raise HTTPException(status_code=403, detail="このリンクの有効期限が切れています。")
+
+    clean_fact = payload.fact_text.strip()
+    clean_loc = payload.location.strip()
+    if not clean_fact or not clean_loc:
+        raise HTTPException(status_code=400, detail="場所と出来事のメモを入力してください。")
+
+    witness_display = payload.witness_name.strip() or inv.label
+    parties_str = f"目撃協力：{witness_display}"
+    rec_type = "第三者証言（目撃フォロー）"
+
+    last_rec = (
+        db.query(EvidenceRecord)
+        .filter(
+            EvidenceRecord.user_id == inv.owner_user_id,
+            EvidenceRecord.domain_mode == inv.domain_mode,
+        )
+        .order_by(EvidenceRecord.sequence_no.desc(), EvidenceRecord.id.desc())
+        .first()
+    )
+    prev_hash = last_rec.current_hash if last_rec else security.GENESIS_HASH
+    next_seq = (last_rec.sequence_no + 1) if last_rec else 1
+    now_iso = datetime.now(JST).replace(microsecond=0).isoformat()
+
+    curr_hash = security.compute_evidence_hash(
+        user_id=inv.owner_user_id,
+        prev_hash=prev_hash,
+        recorded_at_iso=now_iso,
+        domain_mode=inv.domain_mode,
+        occurred_at=payload.occurred_at.strip(),
+        location=clean_loc,
+        reporter_role="witness_peer",
+        involved_parties=parties_str,
+        objective_fact=clean_fact,
+        subjective_note="",
+        attendance_status="normal",
+        source_type="vault_log",
+        file_sha256=None,
+        record_type=rec_type,
+    )
+
+    new_rec = EvidenceRecord(
+        user_id=inv.owner_user_id,
+        sequence_no=next_seq,
+        domain_mode=inv.domain_mode,
+        source_type="vault_log",
+        record_type=rec_type,
+        recorded_at_iso=now_iso,
+        occurred_at=payload.occurred_at.strip(),
+        location=clean_loc,
+        reporter_role="witness_peer",
+        involved_parties=parties_str,
+        objective_fact=clean_fact,
+        subjective_note="",
+        attendance_status="normal",
+        prev_hash=prev_hash,
+        current_hash=curr_hash,
+    )
+    inv.is_used = True
+    inv.used_at = now_iso
+    db.add(new_rec)
+    db.commit()
+
+    return {
+        "submitted": True,
+        "message": "あたたかいご協力ありがとうございます。記録は安全に届きました",
+    }
+
+
+# ==============================================================================
+# PATTERN B: RECORD HANDOFF BATON LINK ENDPOINTS (友達の親 -> 当事者の親)
+# ==============================================================================
+def _serialize_handoff_token(h: RecordHandoffToken) -> HandoffTokenOut:
+    try:
+        ids = json.loads(h.record_ids_json)
+        cnt = len(ids) if isinstance(ids, list) else 0
+    except Exception:
+        cnt = 0
+    return HandoffTokenOut(
+        id=h.id,
+        token=h.token,
+        domain_mode=h.domain_mode,
+        record_count=cnt,
+        message=h.message,
+        expires_at=h.expires_at,
+        is_claimed=h.claimed_by_user_id is not None,
+        claimed_at=h.claimed_at,
+        created_at=h.created_at,
+    )
+
+
+@app.get("/api/handoff", response_model=List[HandoffTokenOut])
+def list_my_handoff_tokens(
+    mode: str = Query(default="school", pattern="^(school|workplace)$"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(RecordHandoffToken)
+        .filter(
+            RecordHandoffToken.source_user_id == current_user.id,
+            RecordHandoffToken.domain_mode == mode,
+        )
+        .order_by(RecordHandoffToken.id.desc())
+        .all()
+    )
+    return [_serialize_handoff_token(r) for r in rows]
+
+
+@app.post("/api/handoff/create", response_model=HandoffTokenOut)
+def create_record_handoff(
+    payload: HandoffCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    unique_ids = list(dict.fromkeys(payload.record_ids))
+    owned_records = (
+        db.query(EvidenceRecord)
+        .filter(EvidenceRecord.id.in_(unique_ids))
+        .all()
+    )
+    if len(owned_records) != len(unique_ids):
+        raise HTTPException(status_code=404, detail="指定された記録の一部が見つかりません。")
+    for rec in owned_records:
+        if rec.user_id != current_user.id:
+            raise HTTPException(status_code=403, detail="他のユーザーの記録は引き継ぎリンクに含められません。")
+
+    now = datetime.now(JST).replace(microsecond=0)
+    expires = now + timedelta(hours=payload.expires_hours)
+    token_str = f"baton_{secrets.token_urlsafe(20)}"
+
+    handoff = RecordHandoffToken(
+        token=token_str,
+        source_user_id=current_user.id,
+        domain_mode=payload.domain_mode,
+        record_ids_json=json.dumps(unique_ids),
+        message=payload.message.strip(),
+        expires_at=expires.isoformat(),
+        claimed_by_user_id=None,
+        claimed_at=None,
+        created_at=now.isoformat(),
+    )
+    db.add(handoff)
+    db.commit()
+    db.refresh(handoff)
+    return _serialize_handoff_token(handoff)
+
+
+@app.get("/api/handoff/{token}", response_model=HandoffPublicPreviewOut)
+def get_handoff_public_preview(token: str, db: Session = Depends(get_db)):
+    handoff = (
+        db.query(RecordHandoffToken)
+        .filter(RecordHandoffToken.token == token.strip())
+        .first()
+    )
+    if not handoff:
+        raise HTTPException(status_code=404, detail="この引き継ぎリンクは見つかりません。")
+
+    expired = _is_iso_expired(handoff.expires_at)
+    claimed = handoff.claimed_by_user_id is not None
+    try:
+        ids = json.loads(handoff.record_ids_json)
+        cnt = len(ids) if isinstance(ids, list) else 0
+    except Exception:
+        cnt = 0
+
+    return HandoffPublicPreviewOut(
+        is_valid=(not claimed) and (not expired),
+        is_claimed=claimed,
+        is_expired=expired,
+        domain_mode=handoff.domain_mode,
+        record_count=cnt,
+        message=handoff.message,
+        expires_at=handoff.expires_at,
+    )
+
+
+@app.post("/api/handoff/{token}/claim", response_model=HandoffClaimResultOut)
+def claim_record_handoff(
+    token: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    handoff = (
+        db.query(RecordHandoffToken)
+        .filter(RecordHandoffToken.token == token.strip())
+        .first()
+    )
+    if not handoff:
+        raise HTTPException(status_code=404, detail="この引き継ぎリンクは見つかりません。")
+    if handoff.claimed_by_user_id is not None:
+        raise HTTPException(
+            status_code=403,
+            detail="このバトンリンクはすでに取り込み済みのため使用できません。",
+        )
+    if _is_iso_expired(handoff.expires_at):
+        raise HTTPException(status_code=403, detail="このバトンリンクの有効期限が切れています。")
+    if handoff.source_user_id == current_user.id:
+        raise HTTPException(
+            status_code=400,
+            detail="ご自身が作成したバトンリンクです。受け取るご家族のアカウントでログインして開いてください。",
+        )
+
+    try:
+        rec_ids = json.loads(handoff.record_ids_json)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="引き継ぎデータが不正です。") from exc
+
+    source_records = (
+        db.query(EvidenceRecord)
+        .filter(
+            EvidenceRecord.id.in_(rec_ids),
+            EvidenceRecord.user_id == handoff.source_user_id,
+        )
+        .order_by(EvidenceRecord.sequence_no.asc(), EvidenceRecord.id.asc())
+        .all()
+    )
+    if not source_records:
+        raise HTTPException(status_code=404, detail="引き継ぎ元の記録が見つかりませんでした。")
+
+    last_rec = (
+        db.query(EvidenceRecord)
+        .filter(
+            EvidenceRecord.user_id == current_user.id,
+            EvidenceRecord.domain_mode == handoff.domain_mode,
+        )
+        .order_by(EvidenceRecord.sequence_no.desc(), EvidenceRecord.id.desc())
+        .first()
+    )
+    prev_hash = last_rec.current_hash if last_rec else security.GENESIS_HASH
+    next_seq = (last_rec.sequence_no + 1) if last_rec else 1
+    now_iso = datetime.now(JST).replace(microsecond=0).isoformat()
+    rec_type = "友人保護者からの引き継ぎ証言"
+
+    for src in source_records:
+        copied_stored_name: Optional[str] = None
+        if src.attachment_stored_name:
+            try:
+                orig_path = security.resolve_safe_storage_file(src.attachment_stored_name)
+                ext = Path(src.attachment_stored_name).suffix.lower()
+                copied_stored_name = f"{uuid.uuid4().hex}{ext}"
+                (security.STORAGE_DIR / copied_stored_name).write_bytes(orig_path.read_bytes())
+            except Exception:
+                copied_stored_name = None
+
+        note_parts = []
+        if src.subjective_note:
+            note_parts.append(src.subjective_note)
+        if handoff.message:
+            note_parts.append(f"バトンメッセージ：{handoff.message}")
+        combined_subj = " ／ ".join(note_parts)
+
+        curr_hash = security.compute_evidence_hash(
+            user_id=current_user.id,
+            prev_hash=prev_hash,
+            recorded_at_iso=now_iso,
+            domain_mode=handoff.domain_mode,
+            occurred_at=src.occurred_at,
+            location=src.location,
+            reporter_role="witness_peer",
+            involved_parties=src.involved_parties or "友人保護者の目撃記録",
+            objective_fact=src.objective_fact,
+            subjective_note=combined_subj,
+            attendance_status="normal",
+            source_type=src.source_type,
+            file_sha256=src.file_sha256 if copied_stored_name else None,
+            record_type=rec_type,
+        )
+
+        cloned = EvidenceRecord(
+            user_id=current_user.id,
+            sequence_no=next_seq,
+            domain_mode=handoff.domain_mode,
+            source_type=src.source_type,
+            record_type=rec_type,
+            recorded_at_iso=now_iso,
+            occurred_at=src.occurred_at,
+            location=src.location,
+            reporter_role="witness_peer",
+            involved_parties=src.involved_parties or "友人保護者の目撃記録",
+            objective_fact=src.objective_fact,
+            subjective_note=combined_subj,
+            attendance_status="normal",
+            peak_decibel=src.peak_decibel,
+            buffer_seconds=src.buffer_seconds,
+            attachment_original_name=src.attachment_original_name if copied_stored_name else None,
+            attachment_stored_name=copied_stored_name,
+            attachment_mime=src.attachment_mime if copied_stored_name else None,
+            attachment_size=src.attachment_size if copied_stored_name else None,
+            file_sha256=src.file_sha256 if copied_stored_name else None,
+            exif_stripped=src.exif_stripped if copied_stored_name else False,
+            prev_hash=prev_hash,
+            current_hash=curr_hash,
+        )
+        db.add(cloned)
+        prev_hash = curr_hash
+        next_seq += 1
+
+    handoff.claimed_by_user_id = current_user.id
+    handoff.claimed_at = now_iso
+    db.commit()
+
+    return HandoffClaimResultOut(
+        claimed=True,
+        imported_count=len(source_records),
+        message=f"{len(source_records)}件の目撃メモをあなたの記録ノートへ安全に取り込みました。",
+    )
 
 
 # ==============================================================================

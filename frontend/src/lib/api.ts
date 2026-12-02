@@ -33,6 +33,7 @@ export interface EvidenceRecord {
   sequence_no: number;
   domain_mode: DomainMode;
   source_type: "vault_log" | "sentry_manual" | "sentry_decibel";
+  record_type?: string;
   recorded_at_iso: string;
   occurred_at: string;
   location: string;
@@ -543,6 +544,141 @@ export async function voteCommunityNote(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }
+  );
+  return handleJson(res);
+}
+
+// =====================================================================
+// Pattern A (Witness Invite) & Pattern B (Record Handoff Baton) APIs
+// =====================================================================
+export interface WitnessInvite {
+  id: number;
+  token: string;
+  domain_mode: DomainMode;
+  label: string;
+  expires_at: string;
+  is_used: boolean;
+  used_at: string | null;
+  created_at: string;
+}
+
+export interface WitnessInvitePublicInfo {
+  is_valid: boolean;
+  is_used: boolean;
+  is_expired: boolean;
+  domain_mode: DomainMode;
+  label: string;
+  gentle_message: string;
+}
+
+export interface HandoffTokenItem {
+  id: number;
+  token: string;
+  domain_mode: DomainMode;
+  record_count: number;
+  message: string;
+  expires_at: string;
+  is_claimed: boolean;
+  claimed_at: string | null;
+  created_at: string;
+}
+
+export interface HandoffPublicPreview {
+  is_valid: boolean;
+  is_claimed: boolean;
+  is_expired: boolean;
+  domain_mode: DomainMode;
+  record_count: number;
+  message: string;
+  expires_at: string;
+}
+
+export async function fetchWitnessInvites(mode: DomainMode): Promise<WitnessInvite[]> {
+  const res = await authFetch(`${API_BASE_URL}/api/witness/invites?mode=${mode}`, {
+    cache: "no-store",
+  });
+  return handleJson(res);
+}
+
+export async function createWitnessInvite(payload: {
+  domain_mode: DomainMode;
+  label: string;
+  expires_hours?: number;
+}): Promise<WitnessInvite> {
+  const res = await authFetch(`${API_BASE_URL}/api/witness/invites`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleJson(res);
+}
+
+export async function fetchWitnessInvitePublic(
+  token: string
+): Promise<WitnessInvitePublicInfo> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/witness/invites/${encodeURIComponent(token)}`,
+    { cache: "no-store" }
+  );
+  return handleJson(res);
+}
+
+export async function submitWitnessInviteMemo(
+  token: string,
+  payload: {
+    occurred_at: string;
+    location: string;
+    fact_text: string;
+    witness_name: string;
+  }
+): Promise<{ submitted: boolean; message: string }> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/witness/invites/${encodeURIComponent(token)}/submit`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleJson(res);
+}
+
+export async function fetchMyHandoffs(mode: DomainMode): Promise<HandoffTokenItem[]> {
+  const res = await authFetch(`${API_BASE_URL}/api/handoff?mode=${mode}`, {
+    cache: "no-store",
+  });
+  return handleJson(res);
+}
+
+export async function createRecordHandoff(payload: {
+  domain_mode: DomainMode;
+  record_ids: number[];
+  message: string;
+  expires_hours?: number;
+}): Promise<HandoffTokenItem> {
+  const res = await authFetch(`${API_BASE_URL}/api/handoff/create`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleJson(res);
+}
+
+export async function fetchHandoffPublicPreview(
+  token: string
+): Promise<HandoffPublicPreview> {
+  const res = await fetch(`${API_BASE_URL}/api/handoff/${encodeURIComponent(token)}`, {
+    cache: "no-store",
+  });
+  return handleJson(res);
+}
+
+export async function claimRecordHandoff(
+  token: string
+): Promise<{ claimed: boolean; imported_count: number; message: string }> {
+  const res = await authFetch(
+    `${API_BASE_URL}/api/handoff/${encodeURIComponent(token)}/claim`,
+    { method: "POST" }
   );
   return handleJson(res);
 }

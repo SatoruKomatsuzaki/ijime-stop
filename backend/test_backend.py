@@ -379,6 +379,177 @@ class MultiUserIsolationAndSecurityTest(unittest.TestCase):
             pub_ids_after = [n["id"] for n in pub_after["published_notes"]]
             self.assertIn(note_id, pub_ids_after)
 
+    def test_pattern_a_witness_invite_and_pattern_b_handoff_baton(self):
+        with TestClient(app) as client:
+            # Create Victim Parent (Owner) and Friend's Parent (Witness) and Stranger
+            owner_tok = client.post(
+                "/api/auth/dev-login",
+                json={"email": "victim_mom@example.local", "name": "当事者の母"},
+            ).json()["access_token"]
+            owner_headers = {"Authorization": f"Bearer {owner_tok}"}
+
+            friend_tok = client.post(
+                "/api/auth/dev-login",
+                json={"email": "friend_mom@example.local", "name": "友人の母"},
+            ).json()["access_token"]
+            friend_headers = {"Authorization": f"Bearer {friend_tok}"}
+
+            stranger_tok = client.post(
+                "/api/auth/dev-login",
+                json={"email": "stranger@example.local", "name": "第三者C"},
+            ).json()["access_token"]
+            stranger_headers = {"Authorization": f"Bearer {stranger_tok}"}
+
+            # Owner records 1 initial incident
+            client.post(
+                "/api/evidence",
+                headers=owner_headers,
+                data={
+                    "domain_mode": "school",
+                    "source_type": "vault_log",
+                    "occurred_at": "2026-12-01T10:20",
+                    "location": "教室",
+                    "reporter_role": "guardian",
+                    "objective_fact": "教科書が机からなくなっていた。",
+                },
+            )
+
+            # ==================================================================
+            # PATTERN A: Witness Invite -> Anonymous Submit -> Merges into Owner's Hash Chain
+            # ==================================================================
+            inv_res = client.post(
+                "/api/witness/invites",
+                headers=owner_headers,
+                json={
+                    "domain_mode": "school",
+                    "label": "3年2組 佐藤さんのお母様",
+                    "expires_hours": 168,
+                },
+            )
+            self.assertEqual(inv_res.status_code, 200)
+            inv_token = inv_res.json()["token"]
+
+            # Public check returns gentle prompt ONLY (no owner email/records leaked)
+            pub_info = client.get(f"/api/witness/invites/{inv_token}")
+            self.assertEqual(pub_info.status_code, 200)
+            self.assertTrue(pub_info.json()["is_valid"])
+            self.assertNotIn("victim_mom", json_str := str(pub_info.json()))
+            self.assertNotIn("教科書", json_str)
+
+            # Anonymous peer parent submits witness testimony without login
+            sub_res = client.post(
+                f"/api/witness/invites/{inv_token}/submit",
+                json={
+                    "occurred_at": "2026-12-01T10:15",
+                    "location": "廊下",
+                    "fact_text": "休み時間にAくんが机から本を持ち出しているのをうちの子が見かけたそうです。",
+                    "witness_name": "Sの母（イニシャル）",
+                },
+            )
+            self.assertEqual(sub_res.status_code, 200)
+            self.assertIn("ありがとうございます", sub_res.json()["message"])
+
+            # Re-submitting the same one-time witness invite token is blocked (403)
+            sub_again = client.post(
+                f"/api/witness/invites/{inv_token}/submit",
+                json={
+                    "occurred_at": "2026-12-01T10:15",
+                    "location": "廊下",
+                    "fact_text": "二重送信テスト",
+                },
+            )
+            self.assertEqual(sub_again.status_code, 403)
+
+            # Verify Owner's Vault now has 2 records, #2 has record_type == "第三者証言（目撃フォロー）", and valid SHA-256 chain!
+            owner_evs = client.get("/api/evidence?mode=school", headers=owner_headers).json()
+            self.assertEqual(len(owner_evs), 2)
+            self.assertEqual(owner_evs[1]["record_type"], "第三者証言（目撃フォロー）")
+            owner_chain = client.get("/api/evidence/verify-chain?mode=school", headers=owner_headers).json()
+            self.assertTrue(owner_chain["valid"])
+            self.assertEqual(owner_chain["total_records"], 2)
+
+            # ==================================================================
+            # PATTERN B: Record Handoff Baton -> Claimed by Victim's Parent -> One-Time Consumed
+            # ==================================================================
+            # Friend's mom records a witness memo in her own Vault first
+            png_bytes = _generate_demo_notebook_png()
+            friend_rec = client.post(
+                "/api/evidence",
+                headers=friend_headers,
+                data={
+                    "domain_mode": "school",
+                    "source_type": "vault_log",
+                    "occurred_at": "2026-12-02T14:50",
+                    "location": "下駄箱",
+                    "reporter_role": "witness_peer",
+                    "objective_fact": "上履きが隠されているのをうちの子が見て一緒に探しました。",
+                },
+                files={"attachment": ("memo.png", io.BytesIO(png_bytes), "image/png")},
+            ).json()
+
+            # Friend's mom cannot hand off someone else's record ID
+            bad_handoff = client.post(
+                "/api/handoff/create",
+                headers=friend_headers,
+                json={"domain_mode": "school", "record_ids": [owner_evs[0]["id"]]},
+            )
+            self.assertEqual(bad_handoff.status_code, 403)
+
+            # Friend's mom creates a baton link for her own witness record
+            baton_res = client.post(
+                "/api/handoff/create",
+                headers=friend_headers,
+                json={
+                    "domain_mode": "school",
+                    "record_ids": [friend_rec["id"]],
+                    "message": "必要になったらいつでも使ってくださいね。",
+                    "expires_hours": 168,
+                },
+            )
+            self.assertEqual(baton_res.status_code, 200)
+            baton_token = baton_res.json()["token"]
+
+            # Public preview shows count & message ONLY (does NOT leak raw incident text)
+            preview = client.get(f"/api/handoff/{baton_token}")
+            self.assertEqual(preview.status_code, 200)
+            self.assertTrue(preview.json()["is_valid"])
+            self.assertEqual(preview.json()["record_count"], 1)
+            self.assertNotIn("上履き", str(preview.json()))
+
+            # Unauthenticated claim is rejected (401)
+            self.assertEqual(client.post(f"/api/handoff/{baton_token}/claim").status_code, 401)
+
+            # Victim's mom claims the baton into her own Vault!
+            claim_res = client.post(
+                f"/api/handoff/{baton_token}/claim",
+                headers=owner_headers,
+            )
+            self.assertEqual(claim_res.status_code, 200)
+            self.assertEqual(claim_res.json()["imported_count"], 1)
+
+            # Stranger (or second claim attempt) is strictly rejected (one-time consumption -> 403)
+            claim_stranger = client.post(
+                f"/api/handoff/{baton_token}/claim",
+                headers=stranger_headers,
+            )
+            self.assertEqual(claim_stranger.status_code, 403)
+
+            # Verify Victim's mom now has 3 valid hash-chained records including "友人保護者からの引き継ぎ証言"
+            owner_evs_after = client.get("/api/evidence?mode=school", headers=owner_headers).json()
+            self.assertEqual(len(owner_evs_after), 3)
+            self.assertEqual(owner_evs_after[2]["record_type"], "友人保護者からの引き継ぎ証言")
+            self.assertIsNotNone(owner_evs_after[2]["attachment_stored_name"])
+            # Copied attachment file is accessible to Victim's mom
+            copied_file = client.get(
+                f"/api/files/{owner_evs_after[2]['attachment_stored_name']}",
+                headers=owner_headers,
+            )
+            self.assertEqual(copied_file.status_code, 200)
+
+            final_chain = client.get("/api/evidence/verify-chain?mode=school", headers=owner_headers).json()
+            self.assertTrue(final_chain["valid"])
+            self.assertEqual(final_chain["total_records"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

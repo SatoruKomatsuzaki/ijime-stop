@@ -53,6 +53,16 @@ def ensure_schema_up_to_date() -> None:
                     text("ALTER TABLE users ADD COLUMN telemetry_opt_in BOOLEAN NOT NULL DEFAULT 0")
                 )
 
+    if "evidence_records" in existing_tables and not needs_rebuild:
+        ev_cols = {c["name"] for c in inspector.get_columns("evidence_records")}
+        if "record_type" not in ev_cols:
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "ALTER TABLE evidence_records ADD COLUMN record_type VARCHAR(80) NOT NULL DEFAULT '通常記録'"
+                    )
+                )
+
     Base.metadata.create_all(bind=engine)
 
 

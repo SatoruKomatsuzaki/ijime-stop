@@ -7,6 +7,9 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Copy,
+  Gift,
+  HeartHandshake,
   Lock,
   Mic,
   Sparkles,
@@ -17,6 +20,7 @@ import ProtectedAttachment from "./ProtectedAttachment";
 import {
   AIStructuredDraft,
   createEvidence,
+  createRecordHandoff,
   EvidenceRecord,
   structureMemoWithAI,
 } from "@/lib/api";
@@ -117,6 +121,28 @@ export default function EvidenceVault({
 
   const [savedNotice, setSavedNotice] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Inline quick Pattern B baton issuer per diary card
+  const [batonTargetId, setBatonTargetId] = useState<number | null>(null);
+  const [batonMessage, setBatonMessage] = useState<string>("うちの子から聞いた話です。必要になったら使ってくださいね。");
+  const [issuedBatonUrl, setIssuedBatonUrl] = useState<string | null>(null);
+  const [batonCopied, setBatonCopied] = useState<boolean>(false);
+  const [issuingBaton, setIssuingBaton] = useState<boolean>(false);
+
+  const handleIssueQuickBaton = async (recordId: number) => {
+    setIssuingBaton(true);
+    try {
+      const created = await createRecordHandoff({
+        domain_mode: mode,
+        record_ids: [recordId],
+        message: batonMessage.trim(),
+      });
+      const url = `${window.location.origin}/handoff/${created.token}`;
+      setIssuedBatonUrl(url);
+    } finally {
+      setIssuingBaton(false);
+    }
+  };
 
   useEffect(() => {
     setSelectedPlace(DOMAIN_CONFIG[mode].locationTags[0]);
@@ -877,10 +903,29 @@ export default function EvidenceVault({
                     <span className="px-3 py-0.5 rounded-full text-xs font-semibold bg-[#EDF5F4] text-[#2A6F68]">
                       {rec.location}
                     </span>
-                    {roleItem && (
-                      <span className="px-2.5 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600">
-                        {roleItem.label}
+
+                    {rec.record_type === "第三者証言（目撃フォロー）" ? (
+                      <span
+                        data-testid="badge-third-party-witness"
+                        className="inline-flex items-center gap-1 px-3 py-0.5 rounded-full text-xs font-bold bg-[#EBF6F2] text-[#226658] border border-[#CBE6DC]"
+                      >
+                        <HeartHandshake className="w-3 h-3" />
+                        第三者証言
                       </span>
+                    ) : rec.record_type === "友人保護者からの引き継ぎ証言" ? (
+                      <span
+                        data-testid="badge-handoff-baton"
+                        className="inline-flex items-center gap-1 px-3 py-0.5 rounded-full text-xs font-bold bg-[#FEF7EA] text-[#9A6700] border border-[#F3DEC0]"
+                      >
+                        <Gift className="w-3 h-3" />
+                        保護者からのバトン
+                      </span>
+                    ) : (
+                      roleItem && (
+                        <span className="px-2.5 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600">
+                          {roleItem.label}
+                        </span>
+                      )
                     )}
                   </div>
 
@@ -908,6 +953,83 @@ export default function EvidenceVault({
                   storedName={rec.attachment_stored_name}
                   mime={rec.attachment_mime}
                 />
+
+                {/* Subtle Pattern B Quick Handoff Action per Card */}
+                <div className="pt-1 border-t border-[#F4F7F6] flex flex-col gap-2">
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (batonTargetId === rec.id) {
+                          setBatonTargetId(null);
+                          setIssuedBatonUrl(null);
+                        } else {
+                          setBatonTargetId(rec.id);
+                          setIssuedBatonUrl(null);
+                          setBatonCopied(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-[#2A6F68] transition"
+                    >
+                      <Gift className="w-3.5 h-3.5" />
+                      <span>この目撃メモを当事者のご家族へそっと渡す</span>
+                    </button>
+                  </div>
+
+                  {batonTargetId === rec.id && (
+                    <div className="rounded-2xl bg-[#F8FAF9] border border-[#E2ECEA] p-3.5 space-y-2.5 text-xs">
+                      {!issuedBatonUrl ? (
+                        <>
+                          <input
+                            type="text"
+                            value={batonMessage}
+                            onChange={(e) => setBatonMessage(e.target.value)}
+                            placeholder="添えるひとこと（任意）"
+                            className="w-full rounded-xl border border-[#D4DFDC] bg-white px-3 py-2 text-xs text-[#334155]"
+                          />
+                          <button
+                            type="button"
+                            disabled={issuingBaton}
+                            onClick={() => handleIssueQuickBaton(rec.id)}
+                            className="px-4 py-2 rounded-xl bg-[#2A6F68] hover:bg-[#215B55] text-white font-bold transition"
+                          >
+                            {issuingBaton ? "作成中…" : "1回限りのバトンリンクをつくる"}
+                          </button>
+                        </>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[#2A6F68] font-semibold truncate max-w-[260px]">
+                            {issuedBatonUrl}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(issuedBatonUrl);
+                                setBatonCopied(true);
+                              } catch {
+                                // ignore
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border border-[#CFE0DD] font-bold text-[#2A6F68]"
+                          >
+                            {batonCopied ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                コピーしました
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                リンクをコピー
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </article>
             );
           })}

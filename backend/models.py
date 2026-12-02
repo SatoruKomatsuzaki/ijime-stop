@@ -159,6 +159,7 @@ class EvidenceRecord(Base):
     sequence_no = Column(Integer, nullable=False, index=True)
     domain_mode = Column(String(20), nullable=False, default="school", index=True)
     source_type = Column(String(30), nullable=False, default="vault_log")
+    record_type = Column(String(80), nullable=False, default="通常記録")
     recorded_at_iso = Column(String(40), nullable=False)
     occurred_at = Column(String(40), nullable=False)
     location = Column(String(200), nullable=False)
@@ -232,3 +233,43 @@ class CertifiedOrganization(Base):
     certification_tier = Column(String(40), nullable=False)
     public_pledge = Column(Text, nullable=False)
     verified_at_iso = Column(String(40), nullable=False)
+
+
+class WitnessInviteToken(Base):
+    """Pattern A: One-time witness request link issued by victim/parent to a trusted peer parent."""
+
+    __tablename__ = "witness_invite_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    token = Column(String(128), unique=True, nullable=False, index=True)
+    owner_user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    domain_mode = Column(String(20), nullable=False, default="school")
+    label = Column(String(200), nullable=False)  # e.g. "3年2組 〇〇さんのお母様"
+    expires_at = Column(String(40), nullable=False)
+    is_used = Column(Boolean, nullable=False, default=False)
+    used_at = Column(String(40), nullable=True)
+    created_at = Column(String(40), nullable=False)
+
+
+class RecordHandoffToken(Base):
+    """Pattern B: One-time baton link from a witness friend's parent to hand off memos to the victim's parent."""
+
+    __tablename__ = "record_handoff_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    token = Column(String(128), unique=True, nullable=False, index=True)
+    source_user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    domain_mode = Column(String(20), nullable=False, default="school")
+    record_ids_json = Column(Text, nullable=False)  # JSON list of owned EvidenceRecord IDs
+    message = Column(String(500), nullable=False, default="")
+    expires_at = Column(String(40), nullable=False)
+    claimed_by_user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    claimed_at = Column(String(40), nullable=True)
+    created_at = Column(String(40), nullable=False)
+

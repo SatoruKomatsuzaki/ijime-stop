@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Building2,
@@ -12,7 +12,9 @@ import {
   Copy,
   ExternalLink,
   FileText,
+  Gift,
   HeartHandshake,
+  MessageCircleHeart,
   Share2,
   X,
 } from "lucide-react";
@@ -21,13 +23,19 @@ import {
   CertifiedOrganization,
   ChainVerification,
   createOrgReport,
+  createRecordHandoff,
   createShareToken,
+  createWitnessInvite,
   EvidenceRecord,
+  fetchMyHandoffs,
+  fetchWitnessInvites,
+  HandoffTokenItem,
   OrganizationReport,
   revokeShareToken,
   ShareToken,
   StatutoryRiskSummary,
   updateOrgReportStatus,
+  WitnessInvite,
 } from "@/lib/api";
 import {
   DOMAIN_CONFIG,
@@ -84,6 +92,73 @@ export default function InactionTracker({
   const [recipientLabel, setRecipientLabel] = useState<string>("");
   const [creatingToken, setCreatingToken] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<number | null>(null);
+
+  // Pattern A: Witness Invite state
+  const [showWitnessBox, setShowWitnessBox] = useState<boolean>(false);
+  const [witnessLabel, setWitnessLabel] = useState<string>("");
+  const [witnessInvites, setWitnessInvites] = useState<WitnessInvite[]>([]);
+  const [creatingInvite, setCreatingInvite] = useState<boolean>(false);
+  const [copiedInviteId, setCopiedInviteId] = useState<number | null>(null);
+
+  // Pattern B: Record Handoff Baton state
+  const [showHandoffBox, setShowHandoffBox] = useState<boolean>(false);
+  const [selectedRecordIds, setSelectedRecordIds] = useState<number[]>([]);
+  const [handoffMsg, setHandoffMsg] = useState<string>(
+    "うちの子から聞いた話です。必要になったら使ってくださいね。"
+  );
+  const [handoffs, setHandoffs] = useState<HandoffTokenItem[]>([]);
+  const [creatingHandoff, setCreatingHandoff] = useState<boolean>(false);
+  const [copiedHandoffId, setCopiedHandoffId] = useState<number | null>(null);
+
+  useEffect(() => {
+    fetchWitnessInvites(mode).then(setWitnessInvites).catch(() => {});
+    fetchMyHandoffs(mode).then(setHandoffs).catch(() => {});
+  }, [mode]);
+
+  const handleCreateWitnessInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean =
+      witnessLabel.trim() ||
+      (mode === "school" ? "クラスメイトの保護者様" : "職場の同僚の方");
+    setCreatingInvite(true);
+    try {
+      await createWitnessInvite({
+        domain_mode: mode,
+        label: clean,
+        expires_hours: 168,
+      });
+      setWitnessLabel("");
+      const updated = await fetchWitnessInvites(mode);
+      setWitnessInvites(updated);
+    } finally {
+      setCreatingInvite(false);
+    }
+  };
+
+  const handleCreateHandoffBaton = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedRecordIds.length === 0) return;
+    setCreatingHandoff(true);
+    try {
+      await createRecordHandoff({
+        domain_mode: mode,
+        record_ids: selectedRecordIds,
+        message: handoffMsg.trim(),
+        expires_hours: 168,
+      });
+      setSelectedRecordIds([]);
+      const updated = await fetchMyHandoffs(mode);
+      setHandoffs(updated);
+    } finally {
+      setCreatingHandoff(false);
+    }
+  };
+
+  const toggleRecordSelection = (id: number) => {
+    setSelectedRecordIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
 
   const elapsedDays = Math.max(0, Math.floor(riskSummary?.inaction_days_float ?? 0));
   const hasUnresolved = (riskSummary?.unresolved_report_count ?? 0) > 0;
@@ -316,7 +391,260 @@ export default function InactionTracker({
         </button>
       </section>
 
-      {/* 3. Trusted Share Link Card */}
+      {/* 3. Pattern A & Pattern B: Peer Support Links */}
+      <section className="bg-white rounded-3xl border border-[#E6ECEA] shadow-[0_4px_24px_rgba(42,111,104,0.05)] p-6 sm:p-8 space-y-5">
+        <div className="space-y-1.5">
+          <h2 className="text-base sm:text-lg font-bold text-[#334155]">
+            まわりの保護者・友人とそっと支え合う
+          </h2>
+          <p className="text-sm text-slate-500 leading-relaxed">
+            第三者からの目撃メモがあるだけで、学校や窓口が動く大きな裏付けになります（ネット公開はされず、リンクを送った相手とだけで完結します）。
+          </p>
+        </div>
+
+        {/* Pattern A Button & Panel */}
+        <div className="space-y-3">
+          <button
+            type="button"
+            onClick={() => setShowWitnessBox((v) => !v)}
+            data-testid="toggle-witness-invite-btn"
+            className="w-full py-4 px-5 rounded-2xl bg-[#EDF5F4] hover:bg-[#DFECEA] text-[#2A6F68] text-sm sm:text-base font-bold flex items-center justify-center gap-2.5 transition"
+          >
+            <MessageCircleHeart className="w-4 h-4 shrink-0" />
+            <span>信頼できる保護者に目撃メモをお願いする</span>
+          </button>
+
+          {(showWitnessBox || witnessInvites.length > 0) && (
+            <div className="space-y-3 pt-1">
+              {showWitnessBox && (
+                <form
+                  onSubmit={handleCreateWitnessInvite}
+                  className="flex flex-col sm:flex-row gap-2.5 bg-[#F8FAF9] p-3.5 rounded-2xl border border-[#E4ECEA]"
+                >
+                  <input
+                    type="text"
+                    value={witnessLabel}
+                    onChange={(e) => setWitnessLabel(e.target.value)}
+                    placeholder="お願いする相手（例：3年2組 〇〇さんのお母様）"
+                    className="flex-1 rounded-xl border border-[#D4DFDC] bg-white px-3.5 py-2.5 text-sm text-[#334155]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={creatingInvite}
+                    className="px-5 py-2.5 rounded-xl bg-[#2A6F68] hover:bg-[#215B55] text-white text-sm font-bold shrink-0 transition"
+                  >
+                    {creatingInvite ? "作成中…" : "お願いリンクを発行"}
+                  </button>
+                </form>
+              )}
+
+              {witnessInvites.map((inv) => {
+                const fullUrl =
+                  typeof window !== "undefined"
+                    ? `${window.location.origin}/witness/${inv.token}`
+                    : `/witness/${inv.token}`;
+                return (
+                  <div
+                    key={inv.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#FAF9F6] border border-[#E6ECEA] px-4 py-3 text-xs sm:text-sm"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-medium text-[#334155] truncate max-w-[200px]">
+                        {inv.label}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                          inv.is_used
+                            ? "bg-[#EDF5F4] text-[#2A6F68]"
+                            : "bg-slate-100 text-slate-500"
+                        }`}
+                      >
+                        {inv.is_used ? "届きました ✓" : "受付中"}
+                      </span>
+                    </div>
+
+                    {!inv.is_used && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(fullUrl);
+                              setCopiedInviteId(inv.id);
+                              window.setTimeout(() => setCopiedInviteId(null), 2000);
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border border-[#D4DFDC] hover:bg-slate-50 text-xs font-bold text-[#334155]"
+                        >
+                          {copiedInviteId === inv.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-[#2A6F68]" />
+                              コピー済
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              リンクをコピー
+                            </>
+                          )}
+                        </button>
+                        <Link
+                          href={`/witness/${inv.token}`}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#EDF5F4] hover:bg-[#DFECEA] text-xs font-bold text-[#2A6F68]"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          入力画面
+                        </Link>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Pattern B Button & Panel */}
+        <div className="space-y-3 pt-2 border-t border-[#F0F4F3]">
+          <button
+            type="button"
+            onClick={() => setShowHandoffBox((v) => !v)}
+            data-testid="toggle-handoff-baton-btn"
+            className="w-full py-4 px-5 rounded-2xl bg-[#FAF8F3] hover:bg-[#F4EFE4] border border-[#EFE6D5] text-[#8A5B14] text-sm sm:text-base font-bold flex items-center justify-center gap-2.5 transition"
+          >
+            <Gift className="w-4 h-4 shrink-0" />
+            <span>この目撃メモを当事者のご家族へそっと渡す（バトンリンク）</span>
+          </button>
+
+          {(showHandoffBox || handoffs.length > 0) && (
+            <div className="space-y-3 pt-1">
+              {showHandoffBox && (
+                <form
+                  onSubmit={handleCreateHandoffBaton}
+                  className="bg-[#F8FAF9] p-4 rounded-2xl border border-[#E4ECEA] space-y-3 text-xs sm:text-sm"
+                >
+                  <div className="font-bold text-[#334155]">
+                    渡したいメモを選んでください（複数選択可）：
+                  </div>
+
+                  {records.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      まだ記録がありません。「記録する」タブでメモを書いてから選べます。
+                    </p>
+                  ) : (
+                    <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                      {records.map((rec) => (
+                        <label
+                          key={rec.id}
+                          className="flex items-start gap-2.5 rounded-xl bg-white border border-[#E2ECEA] p-2.5 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedRecordIds.includes(rec.id)}
+                            onChange={() => toggleRecordSelection(rec.id)}
+                            className="mt-1 accent-[#2A6F68]"
+                          />
+                          <span className="text-xs text-[#334155] line-clamp-2">
+                            <strong>{rec.location}：</strong>
+                            {rec.objective_fact}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+
+                  <input
+                    type="text"
+                    value={handoffMsg}
+                    onChange={(e) => setHandoffMsg(e.target.value)}
+                    placeholder="添えるひとことメッセージ（任意）"
+                    className="w-full rounded-xl border border-[#D4DFDC] bg-white px-3.5 py-2 text-xs sm:text-sm text-[#334155]"
+                  />
+
+                  <button
+                    type="submit"
+                    disabled={creatingHandoff || selectedRecordIds.length === 0}
+                    className="px-5 py-2.5 rounded-xl bg-[#2A6F68] hover:bg-[#215B55] disabled:opacity-50 text-white text-xs sm:text-sm font-bold transition"
+                  >
+                    {creatingHandoff
+                      ? "作成中…"
+                      : `選択した${selectedRecordIds.length}件のバトンリンクを発行`}
+                  </button>
+                </form>
+              )}
+
+              {handoffs.map((hf) => {
+                const batonUrl =
+                  typeof window !== "undefined"
+                    ? `${window.location.origin}/handoff/${hf.token}`
+                    : `/handoff/${hf.token}`;
+                return (
+                  <div
+                    key={hf.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#FAF9F6] border border-[#E6ECEA] px-4 py-3 text-xs sm:text-sm"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium text-[#334155]">
+                        バトンメモ（{hf.record_count}件）
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                          hf.is_claimed
+                            ? "bg-[#EDF5F4] text-[#2A6F68]"
+                            : "bg-[#FEF7EA] text-[#9A6700]"
+                        }`}
+                      >
+                        {hf.is_claimed ? "受け取り済み ✓" : "受け取り待ち"}
+                      </span>
+                    </div>
+
+                    {!hf.is_claimed && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(batonUrl);
+                              setCopiedHandoffId(hf.id);
+                              window.setTimeout(() => setCopiedHandoffId(null), 2000);
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border border-[#D4DFDC] hover:bg-slate-50 text-xs font-bold text-[#334155]"
+                        >
+                          {copiedHandoffId === hf.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-[#2A6F68]" />
+                              コピー済
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              リンクをコピー
+                            </>
+                          )}
+                        </button>
+                        <Link
+                          href={`/handoff/${hf.token}`}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#EDF5F4] hover:bg-[#DFECEA] text-xs font-bold text-[#2A6F68]"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          確認
+                        </Link>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 4. Trusted Share Link Card */}
       <section className="bg-white rounded-3xl border border-[#E6ECEA] shadow-[0_4px_24px_rgba(42,111,104,0.05)] p-6 sm:p-8 space-y-4">
         <div className="space-y-1.5">
           <h2 className="text-base sm:text-lg font-bold text-[#334155]">
