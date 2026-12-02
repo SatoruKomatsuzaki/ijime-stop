@@ -8,9 +8,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -119,6 +119,14 @@ async def lifespan(app: FastAPI):
     yield
 
 
+def _get_configured_cors_origins() -> List[str]:
+    return [
+        o.strip()
+        for o in os.getenv("CORS_ORIGINS", "").split(",")
+        if o.strip() and o.strip() != "*"
+    ]
+
+
 _HIDE_DOCS = is_production()
 
 app = FastAPI(
@@ -131,14 +139,18 @@ app = FastAPI(
     openapi_url=None if _HIDE_DOCS else "/openapi.json",
 )
 
-_extra_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
-ALLOWED_CORS_ORIGINS = list(
-    dict.fromkeys(
-        [
-            "http://localhost:3001",
-            "http://127.0.0.1:3001",
-            *_extra_origins,
-        ]
+_extra_origins = _get_configured_cors_origins()
+ALLOWED_CORS_ORIGINS = (
+    list(dict.fromkeys(_extra_origins))
+    if _HIDE_DOCS
+    else list(
+        dict.fromkeys(
+            [
+                "http://localhost:3001",
+                "http://127.0.0.1:3001",
+                *_extra_origins,
+            ]
+        )
     )
 )
 
@@ -146,9 +158,44 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
 )
+
+
+@app.middleware("http")
+async def security_hardening_middleware(request: Request, call_next):
+    # Dynamically block OpenAPI / Swagger / ReDoc endpoints whenever APP_ENV=production
+    if is_production() and request.url.path in (
+        "/docs",
+        "/docs/oauth2-redirect",
+        "/redoc",
+        "/openapi.json",
+    ):
+        resp = JSONResponse(status_code=404, content={"detail": "Not Found"})
+    else:
+        resp = await call_next(request)
+
+    # Enforce strict production CORS even if APP_ENV is switched dynamically
+    if is_production():
+        origin = request.headers.get("origin", "").strip()
+        allowed_prod = set(_get_configured_cors_origins())
+        if origin and origin not in allowed_prod:
+            for hdr in (
+                "access-control-allow-origin",
+                "access-control-allow-credentials",
+                "access-control-allow-methods",
+                "access-control-allow-headers",
+            ):
+                if hdr in resp.headers:
+                    del resp.headers[hdr]
+
+    # Attach strict security headers on every response
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    resp.headers["X-Permitted-Cross-Domain-Policies"] = "none"
+    return resp
 
 
 def _verify_chain_for_user(db: Session, user_id: int, mode: str) -> ChainVerificationOut:
@@ -359,8 +406,24 @@ def _compute_risk_for_user(db: Session, user_id: int, mode: str) -> StatutoryRis
     )
 
 
+def _validate_token_param(raw_token: str) -> str:
+    clean = raw_token.strip()
+    if (
+        not clean
+        or len(clean) > 200
+        or "\x00" in clean
+        or ".." in clean
+        or "/" in clean
+        or "\\" in clean
+        or any(ch.isspace() for ch in clean)
+    ):
+        raise HTTPException(status_code=404, detail="無効または存在しないリンクです。")
+    return clean
+
+
 def _validate_active_share_token(db: Session, token: str) -> ShareToken:
-    share = db.query(ShareToken).filter(ShareToken.token == token).first()
+    clean_tok = _validate_token_param(token)
+    share = db.query(ShareToken).filter(ShareToken.token == clean_tok).first()
     if not share:
         raise HTTPException(status_code=404, detail="無効または存在しない共有リンクです。")
     if share.is_revoked:
@@ -402,7 +465,12 @@ def get_auth_config():
 
 
 @app.post("/api/auth/google", response_model=AuthTokenOut)
-def login_with_google(payload: GoogleLoginRequest, db: Session = Depends(get_db)):
+def login_with_google(
+    payload: GoogleLoginRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    security.check_rate_limit(request, scope="auth_google", max_requests=20, window_seconds=60)
     id_info = verify_google_credential(payload.credential)
     user, _ = get_or_create_user(
         db,
@@ -417,6 +485,7 @@ def login_with_google(payload: GoogleLoginRequest, db: Session = Depends(get_db)
 
 @app.post("/api/auth/dev-login", response_model=AuthTokenOut)
 def dev_login(
+    request: Request,
     payload: DevLoginRequest = DevLoginRequest(),
     db: Session = Depends(get_db),
 ):
@@ -425,6 +494,7 @@ def dev_login(
             status_code=403,
             detail="本番環境または GOOGLE_CLIENT_ID 設定済環境ではローカル開発ログインは無効化されています。",
         )
+    security.check_rate_limit(request, scope="auth_dev", max_requests=30, window_seconds=60)
 
     clean_email = payload.email.strip().lower() or "demo@momy-and.local"
     clean_name = payload.name.strip() or "ローカル確認用アカウント"
@@ -474,9 +544,17 @@ def update_my_settings(
 @app.post("/api/ai/structure", response_model=AIStructureResponse)
 def ai_structure_memo(
     payload: AIStructureRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    security.check_rate_limit(
+        request,
+        scope="ai_structure",
+        max_requests=30,
+        window_seconds=60,
+        subject=f"user:{current_user.id}",
+    )
     clean_text = payload.text.strip()
     if not clean_text:
         raise HTTPException(status_code=400, detail="整理するテキストを入力してください。")
@@ -515,19 +593,31 @@ def ai_structure_memo(
 
 
 # ==============================================================================
-# PERSON ALIAS CRUD ENDPOINTS (STRICTLY USER-ISOLATED)
+# PERSON ALIAS CRUD ENDPOINTS (STRICTLY USER-ISOLATED & FERNET-ENCRYPTED AT REST)
 # ==============================================================================
+def _serialize_person_alias_for_owner(pa: PersonAlias) -> PersonAliasOut:
+    return PersonAliasOut(
+        id=pa.id,
+        user_id=pa.user_id,
+        real_name=security.decrypt_real_name(pa.real_name),
+        alias_label=pa.alias_label,
+        role=pa.role,
+        created_at=pa.created_at,
+    )
+
+
 @app.get("/api/persons", response_model=List[PersonAliasOut])
 def list_person_aliases(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return (
+    rows = (
         db.query(PersonAlias)
         .filter(PersonAlias.user_id == current_user.id)
         .order_by(PersonAlias.id.asc())
         .all()
     )
+    return [_serialize_person_alias_for_owner(r) for r in rows]
 
 
 @app.post("/api/persons", response_model=PersonAliasOut)
@@ -540,13 +630,15 @@ def create_person_alias(
     if not clean_real:
         raise HTTPException(status_code=400, detail="本名・呼び名を入力してください。")
 
-    existing = (
+    user_rows = (
         db.query(PersonAlias)
-        .filter(
-            PersonAlias.user_id == current_user.id,
-            PersonAlias.real_name == clean_real,
-        )
-        .first()
+        .filter(PersonAlias.user_id == current_user.id)
+        .order_by(PersonAlias.id.asc())
+        .all()
+    )
+    existing = next(
+        (r for r in user_rows if security.decrypt_real_name(r.real_name) == clean_real),
+        None,
     )
     if existing:
         if payload.alias_label.strip():
@@ -554,11 +646,8 @@ def create_person_alias(
         existing.role = payload.role
         db.commit()
         db.refresh(existing)
-        return existing
+        return _serialize_person_alias_for_owner(existing)
 
-    user_rows = (
-        db.query(PersonAlias).filter(PersonAlias.user_id == current_user.id).all()
-    )
     used_labels = {r.alias_label for r in user_rows}
     final_label = payload.alias_label.strip() or generate_next_alias_label(
         used_labels, payload.role, "school"
@@ -567,7 +656,7 @@ def create_person_alias(
 
     pa = PersonAlias(
         user_id=current_user.id,
-        real_name=clean_real,
+        real_name=security.encrypt_real_name(clean_real),
         alias_label=final_label,
         role=payload.role,
         created_at=now_iso,
@@ -575,7 +664,7 @@ def create_person_alias(
     db.add(pa)
     db.commit()
     db.refresh(pa)
-    return pa
+    return _serialize_person_alias_for_owner(pa)
 
 
 @app.patch("/api/persons/{person_id}", response_model=PersonAliasOut)
@@ -595,7 +684,7 @@ def update_person_alias(
         )
 
     if payload.real_name is not None and payload.real_name.strip():
-        pa.real_name = payload.real_name.strip()
+        pa.real_name = security.encrypt_real_name(payload.real_name.strip())
     if payload.alias_label is not None and payload.alias_label.strip():
         pa.alias_label = payload.alias_label.strip()
     if payload.role is not None:
@@ -603,7 +692,7 @@ def update_person_alias(
 
     db.commit()
     db.refresh(pa)
-    return pa
+    return _serialize_person_alias_for_owner(pa)
 
 
 @app.delete("/api/persons/{person_id}")
@@ -849,12 +938,13 @@ def verify_evidence_chain(
     return _verify_chain_for_user(db, current_user.id, mode)
 
 
-@app.get("/api/files/{stored_name}")
+@app.get("/api/files/{stored_name:path}")
 def get_evidence_file(
     stored_name: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    security.validate_stored_filename_format(stored_name)
     owner_rec = (
         db.query(EvidenceRecord)
         .filter(EvidenceRecord.attachment_stored_name == stored_name)
@@ -1011,7 +1101,7 @@ def create_share_token(
 ):
     now = datetime.now(JST).replace(microsecond=0)
     expires = now + timedelta(hours=payload.expires_hours)
-    token_str = f"vfy_{secrets.token_urlsafe(20)}"
+    token_str = f"vfy_{secrets.token_urlsafe(32)}"
     share = ShareToken(
         user_id=current_user.id,
         token=token_str,
@@ -1331,7 +1421,7 @@ def create_witness_invite(
 ):
     now = datetime.now(JST).replace(microsecond=0)
     expires = now + timedelta(hours=payload.expires_hours)
-    token_str = f"wit_{secrets.token_urlsafe(20)}"
+    token_str = f"wit_{secrets.token_urlsafe(32)}"
     inv = WitnessInviteToken(
         token=token_str,
         owner_user_id=current_user.id,
@@ -1349,17 +1439,40 @@ def create_witness_invite(
 
 
 @app.get("/api/witness/invites/{token}", response_model=WitnessInvitePublicInfoOut)
-def get_witness_invite_public_info(token: str, db: Session = Depends(get_db)):
-    inv = db.query(WitnessInviteToken).filter(WitnessInviteToken.token == token.strip()).first()
+def get_witness_invite_public_info(
+    token: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    security.check_rate_limit(
+        request, scope="witness_invite_info", max_requests=30, window_seconds=60
+    )
+    clean_tok = _validate_token_param(token)
+    inv = (
+        db.query(WitnessInviteToken)
+        .filter(WitnessInviteToken.token == clean_tok)
+        .first()
+    )
     if not inv:
         raise HTTPException(status_code=404, detail="このリンクは見つかりません。")
 
     expired = _is_iso_expired(inv.expires_at)
     is_valid = (not inv.is_used) and (not expired)
+    if not is_valid:
+        # Strict privacy: NEVER leak recipient label or context on expired or already-used tokens
+        return WitnessInvitePublicInfoOut(
+            is_valid=False,
+            is_used=inv.is_used,
+            is_expired=expired,
+            domain_mode="school",
+            label="",
+            gentle_message="",
+        )
+
     return WitnessInvitePublicInfoOut(
-        is_valid=is_valid,
-        is_used=inv.is_used,
-        is_expired=expired,
+        is_valid=True,
+        is_used=False,
+        is_expired=False,
         domain_mode=inv.domain_mode,
         label=inv.label,
         gentle_message=(
@@ -1373,9 +1486,18 @@ def get_witness_invite_public_info(token: str, db: Session = Depends(get_db)):
 def submit_witness_invite_memo(
     token: str,
     payload: WitnessInviteSubmitRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
-    inv = db.query(WitnessInviteToken).filter(WitnessInviteToken.token == token.strip()).first()
+    security.check_rate_limit(
+        request, scope="witness_invite_submit", max_requests=12, window_seconds=60
+    )
+    clean_tok = _validate_token_param(token)
+    inv = (
+        db.query(WitnessInviteToken)
+        .filter(WitnessInviteToken.token == clean_tok)
+        .first()
+    )
     if not inv:
         raise HTTPException(status_code=404, detail="このリンクは見つかりません。")
     if inv.is_used:
@@ -1513,7 +1635,7 @@ def create_record_handoff(
 
     now = datetime.now(JST).replace(microsecond=0)
     expires = now + timedelta(hours=payload.expires_hours)
-    token_str = f"baton_{secrets.token_urlsafe(20)}"
+    token_str = f"baton_{secrets.token_urlsafe(32)}"
 
     handoff = RecordHandoffToken(
         token=token_str,
@@ -1533,10 +1655,18 @@ def create_record_handoff(
 
 
 @app.get("/api/handoff/{token}", response_model=HandoffPublicPreviewOut)
-def get_handoff_public_preview(token: str, db: Session = Depends(get_db)):
+def get_handoff_public_preview(
+    token: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    security.check_rate_limit(
+        request, scope="handoff_preview", max_requests=30, window_seconds=60
+    )
+    clean_tok = _validate_token_param(token)
     handoff = (
         db.query(RecordHandoffToken)
-        .filter(RecordHandoffToken.token == token.strip())
+        .filter(RecordHandoffToken.token == clean_tok)
         .first()
     )
     if not handoff:
@@ -1544,6 +1674,18 @@ def get_handoff_public_preview(token: str, db: Session = Depends(get_db)):
 
     expired = _is_iso_expired(handoff.expires_at)
     claimed = handoff.claimed_by_user_id is not None
+    is_valid = (not claimed) and (not expired)
+    if not is_valid:
+        return HandoffPublicPreviewOut(
+            is_valid=False,
+            is_claimed=claimed,
+            is_expired=expired,
+            domain_mode="school",
+            record_count=0,
+            message="",
+            expires_at="",
+        )
+
     try:
         ids = json.loads(handoff.record_ids_json)
         cnt = len(ids) if isinstance(ids, list) else 0
@@ -1551,9 +1693,9 @@ def get_handoff_public_preview(token: str, db: Session = Depends(get_db)):
         cnt = 0
 
     return HandoffPublicPreviewOut(
-        is_valid=(not claimed) and (not expired),
-        is_claimed=claimed,
-        is_expired=expired,
+        is_valid=True,
+        is_claimed=False,
+        is_expired=False,
         domain_mode=handoff.domain_mode,
         record_count=cnt,
         message=handoff.message,
@@ -1567,9 +1709,10 @@ def claim_record_handoff(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    clean_tok = _validate_token_param(token)
     handoff = (
         db.query(RecordHandoffToken)
-        .filter(RecordHandoffToken.token == token.strip())
+        .filter(RecordHandoffToken.token == clean_tok)
         .first()
     )
     if not handoff:
@@ -1698,7 +1841,14 @@ def claim_record_handoff(
 # ==============================================================================
 @app.get("/api/share/{token}", response_model=SharedBundleOut)
 @app.get("/api/public/share/{token}", response_model=SharedBundleOut)
-def get_shared_verification_bundle(token: str, db: Session = Depends(get_db)):
+def get_shared_verification_bundle(
+    token: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    security.check_rate_limit(
+        request, scope="public_share_bundle", max_requests=45, window_seconds=60
+    )
     share = _validate_active_share_token(db, token)
     share.access_count += 1
     db.commit()
@@ -1736,8 +1886,17 @@ def get_shared_verification_bundle(token: str, db: Session = Depends(get_db)):
     )
 
 
-@app.get("/api/share/{token}/files/{stored_name}")
-def get_shared_evidence_file(token: str, stored_name: str, db: Session = Depends(get_db)):
+@app.get("/api/share/{token}/files/{stored_name:path}")
+def get_shared_evidence_file(
+    token: str,
+    stored_name: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    security.check_rate_limit(
+        request, scope="public_share_file", max_requests=60, window_seconds=60
+    )
+    security.validate_stored_filename_format(stored_name)
     share = _validate_active_share_token(db, token)
     rec = (
         db.query(EvidenceRecord)

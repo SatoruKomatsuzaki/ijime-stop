@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from models import PersonAlias
+import security
 
 JST = timezone(timedelta(hours=9))
 
@@ -402,7 +403,12 @@ def resolve_and_pseudonymize_for_user(
         .order_by(PersonAlias.id.asc())
         .all()
     )
-    by_real: Dict[str, PersonAlias] = {p.real_name: p for p in existing_aliases}
+    decrypted_by_id: Dict[int, str] = {
+        p.id: security.decrypt_real_name(p.real_name) for p in existing_aliases
+    }
+    by_real: Dict[str, PersonAlias] = {
+        decrypted_by_id[p.id]: p for p in existing_aliases if decrypted_by_id.get(p.id)
+    }
     used_labels: set[str] = {p.alias_label for p in existing_aliases}
 
     # Build override lookup keyed by cleaned real_name
@@ -426,7 +432,7 @@ def resolve_and_pseudonymize_for_user(
 
     # Apply pre-registered aliases unless explicitly opted out via skip_names
     for pa in existing_aliases:
-        rn = pa.real_name
+        rn = decrypted_by_id.get(pa.id, "")
         if not rn or rn in skip_names:
             continue
         ov = override_map.get(rn)
@@ -468,11 +474,15 @@ def resolve_and_pseudonymize_for_user(
         custom_lbl = (ov.get("alias_label") or "").strip() if ov else ""
 
         pa = by_real.get(canonical)
+        plain_rn = canonical
         if pa is None:
             for suf in _ALL_HONORIFIC_SUFFIXES:
                 if f"{canonical}{suf}" in by_real:
                     pa = by_real[f"{canonical}{suf}"]
+                    plain_rn = f"{canonical}{suf}"
                     break
+        else:
+            plain_rn = decrypted_by_id.get(pa.id, canonical)
 
         if pa is None:
             new_label = custom_lbl or generate_next_alias_label(
@@ -481,14 +491,16 @@ def resolve_and_pseudonymize_for_user(
             used_labels.add(new_label)
             pa = PersonAlias(
                 user_id=user_id,
-                real_name=canonical,
+                real_name=security.encrypt_real_name(canonical),
                 alias_label=new_label,
                 role=role,
                 created_at=now_iso,
             )
             db.add(pa)
             db.flush()
+            decrypted_by_id[pa.id] = canonical
             by_real[canonical] = pa
+            plain_rn = canonical
         else:
             if ov:
                 pa.role = role
@@ -502,8 +514,8 @@ def resolve_and_pseudonymize_for_user(
         for sf in cand["surface_forms"]:
             replacement_pairs.append((sf, pa.alias_label))
         for suf in _PEER_SUFFIXES:
-            replacement_pairs.append((f"{pa.real_name}{suf}", pa.alias_label))
-        replacement_pairs.append((pa.real_name, pa.alias_label))
+            replacement_pairs.append((f"{plain_rn}{suf}", pa.alias_label))
+        replacement_pairs.append((plain_rn, pa.alias_label))
 
     db.commit()
     for dm in detected_models:
@@ -552,11 +564,12 @@ def mask_known_aliases_in_manual_entry(
 
     pairs: Dict[str, str] = {}
     for pa in aliases:
-        if not pa.real_name:
+        plain_rn = security.decrypt_real_name(pa.real_name)
+        if not plain_rn:
             continue
         for suf in _ALL_HONORIFIC_SUFFIXES:
-            pairs[f"{pa.real_name}{suf}"] = pa.alias_label
-        pairs[pa.real_name] = pa.alias_label
+            pairs[f"{plain_rn}{suf}"] = pa.alias_label
+        pairs[plain_rn] = pa.alias_label
 
     sorted_keys = sorted(pairs.keys(), key=len, reverse=True)
 

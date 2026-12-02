@@ -182,32 +182,32 @@ def seed_demo_data_for_user(db: Session, user_id: int) -> dict:
     now = datetime.now(JST)
     now_iso = now.replace(microsecond=0).isoformat()
 
-    # Seed private person alias table for this user's demo scenario
+    # Seed private person alias table for this user's demo scenario (Fernet-encrypted at rest)
     demo_aliases = [
         PersonAlias(
             user_id=user_id,
-            real_name="田中",
+            real_name=security.encrypt_real_name("田中"),
             alias_label="児童A",
             role="target",
             created_at=now_iso,
         ),
         PersonAlias(
             user_id=user_id,
-            real_name="鈴木",
+            real_name=security.encrypt_real_name("鈴木"),
             alias_label="児童B",
             role="target",
             created_at=now_iso,
         ),
         PersonAlias(
             user_id=user_id,
-            real_name="佐藤",
+            real_name=security.encrypt_real_name("佐藤"),
             alias_label="児童C",
             role="friend",
             created_at=now_iso,
         ),
         PersonAlias(
             user_id=user_id,
-            real_name="高橋先生",
+            real_name=security.encrypt_real_name("高橋先生"),
             alias_label="担任T",
             role="teacher",
             created_at=now_iso,
@@ -526,7 +526,7 @@ def seed_demo_data_for_user(db: Session, user_id: int) -> dict:
         )
     )
 
-    demo_token = f"vfy_{secrets.token_urlsafe(18)}"
+    demo_token = f"vfy_{secrets.token_urlsafe(32)}"
     db.add(
         ShareToken(
             user_id=user_id,

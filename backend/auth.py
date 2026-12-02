@@ -29,7 +29,8 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def get_environment() -> str:
-    return os.getenv("ENVIRONMENT", "development").strip().lower()
+    raw = os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "development"
+    return raw.strip().lower()
 
 
 def is_production() -> bool:

@@ -65,6 +65,29 @@ def ensure_schema_up_to_date() -> None:
 
     Base.metadata.create_all(bind=engine)
 
+    # Encrypt any legacy plaintext person_aliases.real_name rows at rest automatically
+    try:
+        import security
+
+        with engine.begin() as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT id, real_name FROM person_aliases WHERE real_name NOT LIKE 'enc:v1:%'"
+                )
+            ).fetchall()
+            for row_id, raw_val in rows:
+                if raw_val:
+                    enc_val = security.encrypt_real_name(str(raw_val))
+                    conn.execute(
+                        text(
+                            "UPDATE person_aliases SET real_name = :enc WHERE id = :id"
+                        ),
+                        {"enc": enc_val, "id": row_id},
+                    )
+    except Exception:
+        # In production before DATA_ENCRYPTION_KEY check or if table is empty
+        pass
+
 
 def get_db():
     db = SessionLocal()

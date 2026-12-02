@@ -19,6 +19,9 @@ param(
     [string]$JwtSecretKey = $env:JWT_SECRET_KEY,
 
     [Parameter(Mandatory = $false)]
+    [string]$DataEncryptionKey = $env:DATA_ENCRYPTION_KEY,
+
+    [Parameter(Mandatory = $false)]
     [string]$GeminiApiKey = $env:GEMINI_API_KEY,
 
     [Parameter(Mandatory = $false)]
@@ -45,6 +48,13 @@ if (-not $JwtSecretKey) {
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
     $JwtSecretKey = ($bytes | ForEach-Object { $_.ToString("x2") }) -join ""
     Write-Host "Generated random JWT_SECRET_KEY for Cloud Run deployment." -ForegroundColor Yellow
+}
+
+if (-not $DataEncryptionKey) {
+    $encBytes = New-Object byte[] 32
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($encBytes)
+    $DataEncryptionKey = [Convert]::ToBase64String($encBytes).Replace("+", "-").Replace("/", "_")
+    Write-Host "Generated random DATA_ENCRYPTION_KEY for Cloud Run deployment." -ForegroundColor Yellow
 }
 
 Write-Host "=====================================================" -ForegroundColor Cyan
@@ -76,7 +86,7 @@ $FrontendImage = "$ArBase/frontend:latest"
 Write-Host "[2/5] Building Backend container image via Cloud Build..." -ForegroundColor Yellow
 gcloud builds submit ./backend --tag $BackendImage
 
-$BackendEnvVars = "ENVIRONMENT=$Environment,IIJIME_DATA_DIR=/data,GOOGLE_CLIENT_ID=$GoogleClientId,JWT_SECRET_KEY=$JwtSecretKey,GEMINI_API_KEY=$GeminiApiKey"
+$BackendEnvVars = "APP_ENV=$Environment,ENVIRONMENT=$Environment,IIJIME_DATA_DIR=/data,GOOGLE_CLIENT_ID=$GoogleClientId,JWT_SECRET_KEY=$JwtSecretKey,DATA_ENCRYPTION_KEY=$DataEncryptionKey,GEMINI_API_KEY=$GeminiApiKey"
 
 Write-Host "[3/5] Deploying Backend to Cloud Run ($BackendService)..." -ForegroundColor Yellow
 if ($GcsBucket -ne "") {

@@ -278,18 +278,18 @@ class RecordHandoffToken(Base):
 
 
 class PersonAlias(Base):
-    """Per-user private mapping between real spoken/typed names and safe pseudonyms (e.g. 児童A, 担任T)."""
+    """
+    Per-user private mapping between real spoken/typed names (Fernet-encrypted at rest in DB)
+    and safe pseudonyms (e.g. 児童A, 担任T).
+    """
 
     __tablename__ = "person_aliases"
-    __table_args__ = (
-        UniqueConstraint("user_id", "real_name", name="uq_user_person_real_name"),
-    )
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    real_name = Column(String(120), nullable=False)
+    real_name = Column(String(512), nullable=False)
     alias_label = Column(String(80), nullable=False)
     role = Column(
         String(30), nullable=False, default="target"
