@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Deploy iijime (SafeNote Sentry) Backend & Frontend to Google Cloud Run with Google OAuth + JWT isolation.
+  Deploy ijime (ijime Stop / SafeNote Sentry) Backend & Frontend to Google Cloud Run with Google OAuth + JWT isolation.
 
 .EXAMPLE
   .\deploy_gcp.ps1 -ProjectId "gen-lang-client-0681022550" -GoogleClientId "xxxx.apps.googleusercontent.com" -JwtSecretKey "your-strong-random-secret"
@@ -48,7 +48,7 @@ if (-not $JwtSecretKey) {
 }
 
 Write-Host "=====================================================" -ForegroundColor Cyan
-Write-Host " iijime (SafeNote Sentry) - GCP Cloud Run Deployment" -ForegroundColor Cyan
+Write-Host " ijime (ijime Stop / SafeNote Sentry) - GCP Cloud Run Deployment" -ForegroundColor Cyan
 Write-Host " Project     : $ProjectId"
 Write-Host " Region      : $Region"
 Write-Host " Environment : $Environment"

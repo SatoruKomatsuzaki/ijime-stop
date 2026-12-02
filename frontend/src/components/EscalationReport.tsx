@@ -98,7 +98,7 @@ export default function EscalationReport({
 
           <div className="text-right text-xs space-y-0.5 font-mono text-slate-600">
             <div>作成日: {todayStr}</div>
-            <div>文書番号: IIJIME-{mode.toUpperCase()}-{records.length}</div>
+            <div>文書番号: IJIME-{mode.toUpperCase()}-{records.length}</div>
             <div className="inline-flex items-center gap-1 text-[#2A6F68] font-bold">
               <ShieldCheck className="w-3.5 h-3.5" />
               SHA-256改ざん検証: {chainVerification?.valid !== false ? "PASSED (整合性確認済)" : "要確認"}

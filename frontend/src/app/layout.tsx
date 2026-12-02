@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "iijime (SafeNote Sentry) | 改ざん不能な証拠保全・説明責任プラットフォーム",
+  title: "ijime (ijime Stop) | あんしん記録・サポートノート",
   description:
-    "いじめ・ハラスメントを構造的に撲滅するためのオープンソース証拠保全＆公的エスカレーション基盤。私刑・晒しを排し、60秒リングバッファとSHA-256ハッシュチェーンで当事者を守ります。",
+    "いじめ・ハラスメントに悩む本人や家族が、スマホやPCを開いて安心して記録でき、学校・教育委員会・専門機関へ渡せる客観レポートをつくれるサポートノート。",
   robots: {
     index: false,
     follow: false,

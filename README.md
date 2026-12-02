@@ -1,4 +1,4 @@
-# iijime (iijime Stop / SafeNote Sentry)
+# ijime (ijime Stop / SafeNote Sentry)
 
 いじめ・ハラスメントに悩む本人や家族が、スマホやPCを開いて**10秒で安心して記録でき、いざという時は管理職・教育委員会・労働基準監督署・弁護士にそのまま提出できる客観A4レポートを自動作成する**オープンソース・フリーWebプラットフォームです。
 
@@ -56,7 +56,7 @@
 > **Google OAuth クライアントIDの作成メモ（GCP Console）**  
 > 1. Google Cloud Console ＞「APIとサービス」＞「認証情報」＞「認証情報を作成」＞「OAuth クライアント ID」を選択。  
 > 2. アプリケーションの種類で **「ウェブ アプリケーション」** を選択。  
-> 3. **「承認済みの JavaScript 生成元」** にローカル用 `http://localhost:3001` およびデプロイ後の Cloud Run Frontend URL（`https://iijime-frontend-xxxx.run.app`）を追加。  
+> 3. **「承認済みの JavaScript 生成元」** にローカル用 `http://localhost:3001` およびデプロイ後の Cloud Run Frontend URL（例：`https://ijime-frontend-xxxx.run.app`）を追加。  
 > 4. 発行されたクライアントIDを `GOOGLE_CLIENT_ID` と `NEXT_PUBLIC_GOOGLE_CLIENT_ID` の両方に設定します。
 
 ---
