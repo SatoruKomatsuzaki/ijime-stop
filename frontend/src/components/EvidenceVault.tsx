@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Filter,
   Gift,
   HeartHandshake,
   Lock,
@@ -16,20 +17,27 @@ import {
   Square,
   X,
 } from "lucide-react";
+import PersonPillText, { PERSON_ROLE_META } from "./PersonPillText";
 import ProtectedAttachment from "./ProtectedAttachment";
 import {
   AIStructuredDraft,
   createEvidence,
   createRecordHandoff,
+  DetectedPerson,
   EvidenceRecord,
+  PersonAliasItem,
+  PersonRole,
   structureMemoWithAI,
+  updatePersonAlias,
 } from "@/lib/api";
 import { DOMAIN_CONFIG, DomainMode } from "@/lib/domainConfig";
 
 interface EvidenceVaultProps {
   mode: DomainMode;
   records: EvidenceRecord[];
+  personAliases?: PersonAliasItem[];
   onRecordCreated: (rec: EvidenceRecord) => void;
+  onAliasesChanged?: () => void;
 }
 
 // Minimal Web Speech API TypeScript declarations
@@ -81,7 +89,9 @@ function formatFriendlyDate(isoOrLocal: string): string {
 export default function EvidenceVault({
   mode,
   records,
+  personAliases = [],
   onRecordCreated,
+  onAliasesChanged,
 }: EvidenceVaultProps) {
   const dict = DOMAIN_CONFIG[mode];
 
@@ -97,6 +107,12 @@ export default function EvidenceVault({
   const [structuring, setStructuring] = useState<boolean>(false);
   const [previewDraft, setPreviewDraft] = useState<AIStructuredDraft | null>(null);
   const [savingPreview, setSavingPreview] = useState<boolean>(false);
+
+  // Teams-style person pill quick editor on AI preview + timeline filter
+  const [editingPerson, setEditingPerson] = useState<DetectedPerson | null>(null);
+  const [editAliasInput, setEditAliasInput] = useState<string>("");
+  const [editRoleInput, setEditRoleInput] = useState<PersonRole>("target");
+  const [selectedAliasFilter, setSelectedAliasFilter] = useState<string | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
 
@@ -257,7 +273,9 @@ export default function EvidenceVault({
         client_now_iso: new Date().toISOString(),
       });
       setPreviewDraft(draft);
+      setEditingPerson(null);
       setInterimSpeech("");
+      onAliasesChanged?.();
     } catch (err: unknown) {
       setErrorMsg(
         err instanceof Error ? err.message : "うまく整理できませんでした。もう一度お試しください。"
@@ -369,12 +387,66 @@ export default function EvidenceVault({
     }
   };
 
+  const handleApplyPersonEdit = async () => {
+    if (!editingPerson || !previewDraft) return;
+    const cleanNextLabel = editAliasInput.trim() || editingPerson.alias_label;
+    const oldLabel = editingPerson.alias_label;
+
+    await updatePersonAlias(editingPerson.id, {
+      alias_label: cleanNextLabel,
+      role: editRoleInput,
+    });
+
+    const replaceAllStr = (src: string) =>
+      oldLabel !== cleanNextLabel ? src.split(oldLabel).join(cleanNextLabel) : src;
+
+    const updatedDetected = (previewDraft.detected_persons || []).map((dp) =>
+      dp.id === editingPerson.id
+        ? { ...dp, alias_label: cleanNextLabel, role: editRoleInput }
+        : dp
+    );
+
+    setPreviewDraft({
+      ...previewDraft,
+      objective_fact: replaceAllStr(previewDraft.objective_fact),
+      subjective_note: replaceAllStr(previewDraft.subjective_note),
+      involved_parties: replaceAllStr(previewDraft.involved_parties),
+      detected_persons: updatedDetected,
+    });
+    setEditingPerson(null);
+    onAliasesChanged?.();
+  };
+
   const chatPlaceholder =
     mode === "school"
-      ? "今日あったことを、そのまま話したり書いてみてください（例：今日2時間目の休み時間にトイレを上から覗かれて怖かった、保健室に行った）"
-      : "今日あったことを、そのまま話したり書いてみてください（例：今朝の会議室で課長から机を叩かれて怒鳴られて動悸がした）";
+      ? "今日あったことを、普段通りの呼び名でそのまま話したり書いてみてください（例：今日2時間目の休み時間に田中くんにトイレを覗かれて怖かった、保健室に行った）"
+      : "今日あったことを、そのまま話したり書いてみてください（例：今朝の会議室で山田課長から机を叩かれて怒鳴られて動悸がした）";
 
-  const diaryRecords = [...records].reverse();
+  const allDiaryRecords = [...records].reverse();
+  const diaryRecords = selectedAliasFilter
+    ? allDiaryRecords.filter(
+        (r) =>
+          r.objective_fact.includes(selectedAliasFilter) ||
+          r.subjective_note.includes(selectedAliasFilter) ||
+          r.involved_parties.includes(selectedAliasFilter)
+      )
+    : allDiaryRecords;
+
+  // Collect aliases that actually appear in the timeline for quick 1-tap filter chips
+  const activeTimelineAliases = Array.from(
+    new Set(
+      personAliases
+        .map((a) => a.alias_label)
+        .filter((lbl) =>
+          records.some(
+            (r) =>
+              r.objective_fact.includes(lbl) ||
+              r.subjective_note.includes(lbl) ||
+              r.involved_parties.includes(lbl)
+          )
+        )
+    )
+  );
 
   return (
     <div className="max-w-2xl mx-auto space-y-8">
@@ -515,6 +587,87 @@ export default function EvidenceVault({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {/* Teams-Style Detected Person Pill Tags (Auto-Pseudonymized) */}
+            {previewDraft.detected_persons && previewDraft.detected_persons.length > 0 && (
+              <div
+                data-testid="detected-person-pills"
+                className="rounded-2xl bg-white/90 border border-[#D8E7E4] p-3.5 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
+                  <span className="font-bold text-[#2A6F68] flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5" />
+                    お名前を自動で仮名タグに変えました（タップで役割・呼び名を変更）
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {previewDraft.detected_persons.map((dp) => {
+                    const roleMeta =
+                      PERSON_ROLE_META[dp.role] || PERSON_ROLE_META.other;
+                    const isSelected = editingPerson?.id === dp.id;
+                    return (
+                      <button
+                        key={dp.id}
+                        type="button"
+                        onClick={() => {
+                          if (isSelected) {
+                            setEditingPerson(null);
+                          } else {
+                            setEditingPerson(dp);
+                            setEditAliasInput(dp.alias_label);
+                            setEditRoleInput(dp.role);
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border transition ${
+                          roleMeta.pillClass
+                        } ${isSelected ? "ring-2 ring-[#2A6F68]" : ""}`}
+                      >
+                        <span>@{dp.alias_label}</span>
+                        <span className="opacity-70 text-[10px]">
+                          ({roleMeta.label})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {editingPerson && (
+                  <div className="pt-2 border-t border-[#EEF3F2] flex flex-wrap items-center gap-2 text-xs">
+                    <input
+                      type="text"
+                      value={editAliasInput}
+                      onChange={(e) => setEditAliasInput(e.target.value)}
+                      aria-label="仮名ラベル変更"
+                      className="w-28 rounded-xl border border-[#CFE0DD] bg-[#FAF9F6] px-2.5 py-1.5 font-bold text-[#334155]"
+                    />
+                    <div className="flex flex-wrap gap-1">
+                      {(Object.keys(PERSON_ROLE_META) as PersonRole[]).map((rk) => (
+                        <button
+                          key={rk}
+                          type="button"
+                          onClick={() => setEditRoleInput(rk)}
+                          className={`px-2.5 py-1 rounded-full font-semibold ${
+                            editRoleInput === rk
+                              ? "bg-[#2A6F68] text-white"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          {PERSON_ROLE_META[rk].label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleApplyPersonEdit}
+                      className="ml-auto px-3 py-1.5 rounded-xl bg-[#2A6F68] text-white font-bold"
+                    >
+                      変更を反映
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Editable Date/Time & Place */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -874,15 +1027,56 @@ export default function EvidenceVault({
       {/* DIARY / TIMELINE                                                      */}
       {/* ===================================================================== */}
       <section className="space-y-4">
-        <div className="flex items-center justify-between px-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <h2 className="text-base font-bold text-[#334155]">
             これまでの記録（{diaryRecords.length}件）
           </h2>
           <span className="text-xs text-slate-400 flex items-center gap-1">
             <Lock className="w-3 h-3 text-[#2A6F68]" />
-            すべて保護済み
+            本名は自動で仮名保護済み
           </span>
         </div>
+
+        {/* Teams-Style Quick Person Filter Bar */}
+        {(activeTimelineAliases.length > 0 || selectedAliasFilter) && (
+          <div className="flex flex-wrap items-center gap-1.5 px-1">
+            <span className="text-xs text-slate-400 inline-flex items-center gap-1 mr-1">
+              <Filter className="w-3 h-3" />
+              人物で絞り込み:
+            </span>
+            {activeTimelineAliases.map((lbl) => {
+              const pa = personAliases.find((p) => p.alias_label === lbl);
+              const style =
+                PERSON_ROLE_META[pa?.role || "other"]?.pillClass ||
+                PERSON_ROLE_META.other.pillClass;
+              const active = selectedAliasFilter === lbl;
+              return (
+                <button
+                  key={lbl}
+                  type="button"
+                  onClick={() =>
+                    setSelectedAliasFilter((curr) => (curr === lbl ? null : lbl))
+                  }
+                  className={`px-3 py-1 rounded-full text-xs font-bold border transition ${style} ${
+                    active ? "ring-2 ring-[#2A6F68]" : ""
+                  }`}
+                >
+                  @{lbl}
+                </button>
+              );
+            })}
+            {selectedAliasFilter && (
+              <button
+                type="button"
+                onClick={() => setSelectedAliasFilter(null)}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-slate-200/80 hover:bg-slate-300/80 text-xs font-semibold text-[#334155]"
+              >
+                <X className="w-3 h-3" />
+                すべて表示にもどす
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="space-y-4">
           {diaryRecords.map((rec) => {
@@ -939,13 +1133,21 @@ export default function EvidenceVault({
                 </div>
 
                 <p className="text-[15px] leading-7 text-[#334155] whitespace-pre-wrap">
-                  {rec.objective_fact}
+                  <PersonPillText
+                    text={rec.objective_fact}
+                    aliases={personAliases}
+                    onSelectAlias={(lbl) => setSelectedAliasFilter(lbl)}
+                  />
                 </p>
 
                 {rec.subjective_note && (
                   <div className="rounded-2xl bg-[#FAF8F4] px-4 py-3 text-sm text-slate-600 leading-relaxed">
                     <span className="font-semibold text-slate-700">気持ち・ようす：</span>
-                    {rec.subjective_note}
+                    <PersonPillText
+                      text={rec.subjective_note}
+                      aliases={personAliases}
+                      onSelectAlias={(lbl) => setSelectedAliasFilter(lbl)}
+                    />
                   </div>
                 )}
 

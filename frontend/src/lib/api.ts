@@ -143,6 +143,23 @@ export interface CertifiedOrganization {
   verified_at_iso: string;
 }
 
+export type PersonRole = "target" | "friend" | "teacher" | "other";
+
+export interface DetectedPerson {
+  id: number;
+  alias_label: string;
+  role: PersonRole;
+}
+
+export interface PersonAliasItem {
+  id: number;
+  user_id: number;
+  real_name: string;
+  alias_label: string;
+  role: PersonRole;
+  created_at: string;
+}
+
 export interface AIStructuredDraft {
   occurred_at: string;
   location: string;
@@ -152,6 +169,7 @@ export interface AIStructuredDraft {
   subjective_note: string;
   attendance_status: "normal" | "separate_room" | "absent";
   engine_used: "gemini" | "rule_based";
+  detected_persons?: DetectedPerson[];
 }
 
 // =====================================================================
@@ -680,5 +698,53 @@ export async function claimRecordHandoff(
     `${API_BASE_URL}/api/handoff/${encodeURIComponent(token)}/claim`,
     { method: "POST" }
   );
+  return handleJson(res);
+}
+
+// =====================================================================
+// Person Alias Privacy Mapping APIs (Owner-Only)
+// =====================================================================
+export async function fetchPersonAliases(): Promise<PersonAliasItem[]> {
+  const res = await authFetch(`${API_BASE_URL}/api/persons`, {
+    cache: "no-store",
+  });
+  return handleJson(res);
+}
+
+export async function createPersonAlias(payload: {
+  real_name: string;
+  alias_label?: string;
+  role: PersonRole;
+}): Promise<PersonAliasItem> {
+  const res = await authFetch(`${API_BASE_URL}/api/persons`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleJson(res);
+}
+
+export async function updatePersonAlias(
+  personId: number,
+  payload: {
+    real_name?: string;
+    alias_label?: string;
+    role?: PersonRole;
+  }
+): Promise<PersonAliasItem> {
+  const res = await authFetch(`${API_BASE_URL}/api/persons/${personId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleJson(res);
+}
+
+export async function deletePersonAlias(
+  personId: number
+): Promise<{ deleted: boolean; id: number }> {
+  const res = await authFetch(`${API_BASE_URL}/api/persons/${personId}`, {
+    method: "DELETE",
+  });
   return handleJson(res);
 }

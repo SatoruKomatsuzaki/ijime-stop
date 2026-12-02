@@ -550,6 +550,88 @@ class MultiUserIsolationAndSecurityTest(unittest.TestCase):
             self.assertTrue(final_chain["valid"])
             self.assertEqual(final_chain["total_records"], 3)
 
+    def test_person_alias_extraction_reuse_and_isolation(self):
+        with TestClient(app) as client:
+            ua_tok = client.post(
+                "/api/auth/dev-login",
+                json={"email": "alias_user_a@example.local", "name": "保護者A"},
+            ).json()["access_token"]
+            ua_headers = {"Authorization": f"Bearer {ua_tok}"}
+
+            ub_tok = client.post(
+                "/api/auth/dev-login",
+                json={"email": "alias_user_b@example.local", "name": "保護者B"},
+            ).json()["access_token"]
+            ub_headers = {"Authorization": f"Bearer {ub_tok}"}
+
+            # 1. Automatic extraction & role-based pseudonym assignment
+            r1 = client.post(
+                "/api/ai/structure",
+                headers=ua_headers,
+                json={
+                    "text": "今日、田中くんと鈴木さんにトイレで覗かれて怖かった。友達の佐藤ちゃんが助けてくれた。山田先生に相談した。",
+                    "domain_mode": "school",
+                    "client_now_iso": "2026-12-02T15:00:00+09:00",
+                },
+            )
+            self.assertEqual(r1.status_code, 200)
+            d1 = r1.json()
+
+            # Real names MUST NOT remain in objective_fact or subjective_note
+            for real_n in ("田中", "鈴木", "佐藤", "山田"):
+                self.assertNotIn(real_n, d1["objective_fact"])
+                self.assertNotIn(real_n, d1["subjective_note"])
+
+            detected = d1["detected_persons"]
+            self.assertEqual(len(detected), 4)
+            roles = {p["alias_label"]: p["role"] for p in detected}
+            self.assertIn("児童A", roles)
+            self.assertIn("児童B", roles)
+            self.assertIn("友人C", roles)
+            self.assertEqual(roles["友人C"], "friend")
+            self.assertIn("担任D", roles)
+            self.assertEqual(roles["担任D"], "teacher")
+
+            # Verify User A's private alias table has 4 entries
+            list_a = client.get("/api/persons", headers=ua_headers).json()
+            self.assertEqual(len(list_a), 4)
+            tanaka_entry = next(x for x in list_a if x["real_name"] == "田中")
+            self.assertEqual(tanaka_entry["alias_label"], "児童A")
+
+            # 2. Consistent alias reuse on subsequent memos + new person gets next letter
+            r2 = client.post(
+                "/api/ai/structure",
+                headers=ua_headers,
+                json={
+                    "text": "きのうも田中くんと高橋くんに下駄箱で靴を隠された。",
+                    "domain_mode": "school",
+                },
+            )
+            self.assertEqual(r2.status_code, 200)
+            d2 = r2.json()
+            self.assertIn("児童A", d2["objective_fact"])
+            self.assertIn("児童E", d2["objective_fact"])
+            self.assertNotIn("田中", d2["objective_fact"])
+            self.assertNotIn("高橋", d2["objective_fact"])
+
+            # 3. Strict data isolation: User B cannot view, edit, or delete User A's person aliases
+            list_b = client.get("/api/persons", headers=ub_headers)
+            self.assertEqual(list_b.status_code, 200)
+            self.assertEqual(len(list_b.json()), 0)
+
+            patch_steal = client.patch(
+                f"/api/persons/{tanaka_entry['id']}",
+                headers=ub_headers,
+                json={"alias_label": "勝手変更"},
+            )
+            self.assertEqual(patch_steal.status_code, 403)
+
+            del_steal = client.delete(
+                f"/api/persons/{tanaka_entry['id']}",
+                headers=ub_headers,
+            )
+            self.assertEqual(del_steal.status_code, 403)
+
 
 if __name__ == "__main__":
     unittest.main()

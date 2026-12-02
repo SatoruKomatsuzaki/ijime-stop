@@ -32,12 +32,18 @@ from models import (
     EvidenceRecord,
     NoteVote,
     OrganizationReport,
+    PersonAlias,
     RecordHandoffToken,
     School,
     SchoolOfficialAction,
     ShareToken,
     User,
     WitnessInviteToken,
+)
+from person_protector import (
+    generate_next_alias_label,
+    mask_known_aliases_in_manual_entry,
+    resolve_and_pseudonymize_for_user,
 )
 from schemas import (
     AIStructureRequest,
@@ -50,6 +56,7 @@ from schemas import (
     CommunityNoteCreate,
     CommunityNoteOut,
     CommunityNoteVoteRequest,
+    DetectedPersonOut,
     DevLoginRequest,
     EvidenceRecordOut,
     GoogleLoginRequest,
@@ -60,6 +67,9 @@ from schemas import (
     OrganizationReportCreate,
     OrganizationReportOut,
     OrganizationReportStatusUpdate,
+    PersonAliasCreate,
+    PersonAliasOut,
+    PersonAliasUpdate,
     SchoolBaseOut,
     SchoolDetailOut,
     SchoolListItemOut,
@@ -463,16 +473,148 @@ def update_my_settings(
 def ai_structure_memo(
     payload: AIStructureRequest,
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    _ = current_user
     clean_text = payload.text.strip()
     if not clean_text:
         raise HTTPException(status_code=400, detail="整理するテキストを入力してください。")
-    return structure_free_text(
+
+    structured = structure_free_text(
         text=clean_text,
         domain_mode=payload.domain_mode,
         client_now_iso=payload.client_now_iso,
     )
+
+    gemini_persons = structured.pop("persons", None)
+    safe_fact, safe_subj, safe_parties, detected_models = resolve_and_pseudonymize_for_user(
+        db,
+        user_id=current_user.id,
+        domain_mode=payload.domain_mode,
+        raw_input_text=clean_text,
+        objective_fact=structured.get("objective_fact", ""),
+        subjective_note=structured.get("subjective_note", ""),
+        involved_parties=structured.get("involved_parties", ""),
+        gemini_person_candidates=gemini_persons if isinstance(gemini_persons, list) else None,
+    )
+
+    structured["objective_fact"] = safe_fact
+    structured["subjective_note"] = safe_subj
+    structured["involved_parties"] = safe_parties
+    structured["detected_persons"] = [
+        DetectedPersonOut.model_validate(p) for p in detected_models
+    ]
+    return structured
+
+
+# ==============================================================================
+# PERSON ALIAS CRUD ENDPOINTS (STRICTLY USER-ISOLATED)
+# ==============================================================================
+@app.get("/api/persons", response_model=List[PersonAliasOut])
+def list_person_aliases(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(PersonAlias)
+        .filter(PersonAlias.user_id == current_user.id)
+        .order_by(PersonAlias.id.asc())
+        .all()
+    )
+
+
+@app.post("/api/persons", response_model=PersonAliasOut)
+def create_person_alias(
+    payload: PersonAliasCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    clean_real = payload.real_name.strip()
+    if not clean_real:
+        raise HTTPException(status_code=400, detail="本名・呼び名を入力してください。")
+
+    existing = (
+        db.query(PersonAlias)
+        .filter(
+            PersonAlias.user_id == current_user.id,
+            PersonAlias.real_name == clean_real,
+        )
+        .first()
+    )
+    if existing:
+        if payload.alias_label.strip():
+            existing.alias_label = payload.alias_label.strip()
+        existing.role = payload.role
+        db.commit()
+        db.refresh(existing)
+        return existing
+
+    user_rows = (
+        db.query(PersonAlias).filter(PersonAlias.user_id == current_user.id).all()
+    )
+    used_labels = {r.alias_label for r in user_rows}
+    final_label = payload.alias_label.strip() or generate_next_alias_label(
+        used_labels, payload.role, "school"
+    )
+    now_iso = datetime.now(JST).replace(microsecond=0).isoformat()
+
+    pa = PersonAlias(
+        user_id=current_user.id,
+        real_name=clean_real,
+        alias_label=final_label,
+        role=payload.role,
+        created_at=now_iso,
+    )
+    db.add(pa)
+    db.commit()
+    db.refresh(pa)
+    return pa
+
+
+@app.patch("/api/persons/{person_id}", response_model=PersonAliasOut)
+def update_person_alias(
+    person_id: int,
+    payload: PersonAliasUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    pa = db.query(PersonAlias).filter(PersonAlias.id == person_id).first()
+    if not pa:
+        raise HTTPException(status_code=404, detail="対象の人物登録が見つかりません。")
+    if pa.user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="他のユーザーの人物仮名リストにはアクセスできません。",
+        )
+
+    if payload.real_name is not None and payload.real_name.strip():
+        pa.real_name = payload.real_name.strip()
+    if payload.alias_label is not None and payload.alias_label.strip():
+        pa.alias_label = payload.alias_label.strip()
+    if payload.role is not None:
+        pa.role = payload.role
+
+    db.commit()
+    db.refresh(pa)
+    return pa
+
+
+@app.delete("/api/persons/{person_id}")
+def delete_person_alias(
+    person_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    pa = db.query(PersonAlias).filter(PersonAlias.id == person_id).first()
+    if not pa:
+        raise HTTPException(status_code=404, detail="対象の人物登録が見つかりません。")
+    if pa.user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="他のユーザーの人物仮名リストにはアクセスできません。",
+        )
+    db.delete(pa)
+    db.commit()
+    return {"deleted": True, "id": person_id}
 
 
 @app.post("/api/demo/seed")
@@ -553,8 +695,13 @@ async def create_evidence(
     next_seq = (last_record.sequence_no + 1) if last_record else 1
 
     recorded_at_iso = datetime.now(JST).replace(microsecond=0).isoformat()
-    clean_parties = involved_parties.strip()
-    clean_subj = subjective_note.strip()
+    clean_fact, clean_subj, clean_parties = mask_known_aliases_in_manual_entry(
+        db,
+        user_id=current_user.id,
+        objective_fact=clean_fact,
+        subjective_note=subjective_note.strip(),
+        involved_parties=involved_parties.strip(),
+    )
     file_sha256 = upload_meta["file_sha256"] if upload_meta else None
 
     current_hash = security.compute_evidence_hash(

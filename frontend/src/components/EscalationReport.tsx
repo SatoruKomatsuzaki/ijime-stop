@@ -1,11 +1,13 @@
 "use client";
 
-import React from "react";
-import { ArrowLeft, Printer, ShieldCheck } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { ArrowLeft, Lock, Printer, ShieldCheck } from "lucide-react";
 import {
   ChainVerification,
   EvidenceRecord,
+  fetchPersonAliases,
   OrganizationReport,
+  PersonAliasItem,
   StatutoryRiskSummary,
 } from "@/lib/api";
 import {
@@ -13,6 +15,7 @@ import {
   DomainMode,
   RESPONSE_STATUS_META,
 } from "@/lib/domainConfig";
+import { PERSON_ROLE_META } from "./PersonPillText";
 
 interface EscalationReportProps {
   mode: DomainMode;
@@ -38,6 +41,16 @@ export default function EscalationReport({
 }: EscalationReportProps) {
   const dict = DOMAIN_CONFIG[mode];
 
+  const [includeRealNameAppendix, setIncludeRealNameAppendix] = useState<boolean>(false);
+  const [personAliases, setPersonAliases] = useState<PersonAliasItem[]>([]);
+
+  useEffect(() => {
+    if (!includeRealNameAppendix) return;
+    fetchPersonAliases()
+      .then(setPersonAliases)
+      .catch(() => setPersonAliases([]));
+  }, [includeRealNameAppendix]);
+
   const todayStr = new Date().toLocaleDateString("ja-JP", {
     year: "numeric",
     month: "long",
@@ -57,29 +70,64 @@ export default function EscalationReport({
   return (
     <div className="space-y-5">
       {/* Friendly Top Action Bar (Hidden on Print) */}
-      <div className="no-print max-w-[210mm] mx-auto flex flex-wrap items-center justify-between gap-3 bg-white rounded-2xl border border-[#DCE6E4] p-4 shadow-sm">
-        {onClose ? (
+      <div className="no-print max-w-[210mm] mx-auto bg-white rounded-2xl border border-[#DCE6E4] p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {onClose ? (
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#F2F6F5] hover:bg-[#E4ECEA] text-[#334155] text-sm font-bold transition"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              もどる
+            </button>
+          ) : (
+            <span className="text-sm font-bold text-[#334155]">提出用A4レポートプレビュー</span>
+          )}
+
           <button
             type="button"
-            onClick={onClose}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#F2F6F5] hover:bg-[#E4ECEA] text-[#334155] text-sm font-bold transition"
+            onClick={() => window.print()}
+            data-testid="print-a4-report-btn"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#2A6F68] hover:bg-[#215B55] text-white font-bold text-sm shadow-sm transition"
           >
-            <ArrowLeft className="w-4 h-4" />
-            もどる
+            <Printer className="w-4 h-4" />
+            A4で印刷 ／ PDFとして保存する
           </button>
-        ) : (
-          <span className="text-sm font-bold text-[#334155]">提出用A4レポートプレビュー</span>
-        )}
+        </div>
 
-        <button
-          type="button"
-          onClick={() => window.print()}
-          data-testid="print-a4-report-btn"
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#2A6F68] hover:bg-[#215B55] text-white font-bold text-sm shadow-sm transition"
-        >
-          <Printer className="w-4 h-4" />
-          A4で印刷 ／ PDFとして保存する
-        </button>
+        {/* Privacy Mode Switch: Pseudonyms Only (Default) vs Optional Real-Name Key Appendix */}
+        <div className="pt-2 border-t border-[#EEF3F2] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-slate-600 flex items-center gap-1.5">
+            <Lock className="w-3.5 h-3.5 text-[#2A6F68]" />
+            登場人物の表記設定：
+          </span>
+          <div className="inline-flex rounded-xl bg-[#F2F6F5] p-1 gap-1">
+            <button
+              type="button"
+              onClick={() => setIncludeRealNameAppendix(false)}
+              className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                !includeRealNameAppendix
+                  ? "bg-white text-[#2A6F68] shadow-xs"
+                  : "text-slate-600"
+              }`}
+            >
+              仮名のまま印刷（標準）
+            </button>
+            <button
+              type="button"
+              data-testid="toggle-realname-appendix-btn"
+              onClick={() => setIncludeRealNameAppendix(true)}
+              className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                includeRealNameAppendix
+                  ? "bg-white text-[#2A6F68] shadow-xs"
+                  : "text-slate-600"
+              }`}
+            >
+              公的機関提出用に「実名対照メモ」を別枠で添える
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Formal A4 Printable Legal & Tamper-Evident Sheet */}
@@ -281,6 +329,50 @@ export default function EscalationReport({
             </span>
           </div>
         </section>
+
+        {/* Optional Separate Box: Real-Name Correspondence Key for Official Institutions ONLY */}
+        {includeRealNameAppendix && (
+          <section
+            data-testid="realname-appendix-box"
+            className="border-2 border-slate-700 p-4 text-xs space-y-2.5 break-inside-avoid bg-slate-50/40"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-300 pb-1.5">
+              <h2 className="font-extrabold text-slate-900">
+                別枠資料：登場人物 仮名・実名対照メモ（公的機関・提出先限り／取扱厳重注意）
+              </h2>
+              <span className="text-[10px] font-bold text-slate-600 border border-slate-500 px-2 py-0.5">
+                第三者転載・一般開示厳禁
+              </span>
+            </div>
+
+            {personAliases.length === 0 ? (
+              <p className="text-slate-600">現在登録されている実名対照データはありません。</p>
+            ) : (
+              <table className="w-full border-collapse border border-slate-400 text-xs bg-white">
+                <thead>
+                  <tr className="bg-slate-100 text-left">
+                    <th className="border border-slate-400 p-1.5 w-32">本文中の仮名表記</th>
+                    <th className="border border-slate-400 p-1.5 w-28">関係区分</th>
+                    <th className="border border-slate-400 p-1.5">氏名・呼称（本人／家庭記録）</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {personAliases.map((pa) => (
+                    <tr key={pa.id}>
+                      <td className="border border-slate-400 p-1.5 font-bold">
+                        {pa.alias_label}
+                      </td>
+                      <td className="border border-slate-400 p-1.5">
+                        {PERSON_ROLE_META[pa.role]?.label || pa.role}
+                      </td>
+                      <td className="border border-slate-400 p-1.5">{pa.real_name}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+        )}
       </article>
     </div>
   );

@@ -359,7 +359,8 @@ def _call_gemini_structure(
         "4. subjective_note: 本人の恐怖・悲しみ・不安・腹痛などの気持ちや体調変化を抽出して優しく簡潔にまとめる（該当がなければ空文字）。\n"
         "5. attendance_status: 欠席・休職なら 'absent'、保健室・別室・在宅退避なら 'separate_room'、それ以外は 'normal'。\n"
         "6. reporter_role: 'victim', 'guardian', 'witness_peer', 'staff_witness' のいずれか。\n"
-        "7. involved_parties: 登場した相手の呼称やイニシャル（特定できなければ空文字）。"
+        "7. involved_parties: 登場した相手の呼称やイニシャル（特定できなければ空文字）。\n"
+        "8. persons: テキスト内に登場した具体的な人物名（例：田中くん、山田先生）の配列。各要素は real_name と role ('target'|'friend'|'teacher'|'other')。"
     )
 
     payload = {
@@ -383,6 +384,20 @@ def _call_gemini_structure(
                     "attendance_status": {
                         "type": "STRING",
                         "enum": ["normal", "separate_room", "absent"],
+                    },
+                    "persons": {
+                        "type": "ARRAY",
+                        "items": {
+                            "type": "OBJECT",
+                            "properties": {
+                                "real_name": {"type": "STRING"},
+                                "role": {
+                                    "type": "STRING",
+                                    "enum": ["target", "friend", "teacher", "other"],
+                                },
+                            },
+                            "required": ["real_name", "role"],
+                        },
                     },
                 },
                 "required": [

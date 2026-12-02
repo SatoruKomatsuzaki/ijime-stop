@@ -198,6 +198,37 @@ class AIStructureRequest(BaseModel):
     client_now_iso: Optional[str] = None
 
 
+class PersonAliasCreate(BaseModel):
+    real_name: str = Field(..., min_length=1, max_length=120)
+    alias_label: str = Field(default="", max_length=80)
+    role: str = Field(default="target", pattern="^(target|friend|teacher|other)$")
+
+
+class PersonAliasUpdate(BaseModel):
+    real_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    alias_label: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    role: Optional[str] = Field(default=None, pattern="^(target|friend|teacher|other)$")
+
+
+class PersonAliasOut(BaseModel):
+    id: int
+    user_id: int
+    real_name: str
+    alias_label: str
+    role: str
+    created_at: str
+
+    model_config = {"from_attributes": True}
+
+
+class DetectedPersonOut(BaseModel):
+    id: int
+    alias_label: str
+    role: str
+
+    model_config = {"from_attributes": True}
+
+
 class AIStructureResponse(BaseModel):
     occurred_at: str
     location: str
@@ -207,6 +238,7 @@ class AIStructureResponse(BaseModel):
     subjective_note: str
     attendance_status: str
     engine_used: str
+    detected_persons: List[DetectedPersonOut] = []
 
 
 # ==============================================================================

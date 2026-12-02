@@ -15,12 +15,14 @@ import {
   PenLine,
   RotateCcw,
   Settings,
+  Users,
 } from "lucide-react";
 import CamouflageStudyApp from "@/components/CamouflageStudyApp";
 import EvidenceVault from "@/components/EvidenceVault";
 import IijimeLogo from "@/components/IijimeLogo";
 import InactionTracker from "@/components/InactionTracker";
 import LoginScreen from "@/components/LoginScreen";
+import PersonAliasModal from "@/components/PersonAliasModal";
 import SchoolSettingsModal from "@/components/SchoolSettingsModal";
 import SentryEngine from "@/components/SentryEngine";
 import {
@@ -32,11 +34,13 @@ import {
   fetchCurrentUser,
   fetchEvidence,
   fetchOrgReports,
+  fetchPersonAliases,
   fetchRiskSummary,
   fetchSafeIndex,
   fetchShareTokens,
   getStoredToken,
   OrganizationReport,
+  PersonAliasItem,
   seedDemoData,
   ShareToken,
   StatutoryRiskSummary,
@@ -56,6 +60,7 @@ export default function HomePage() {
   const [sentryRunning, setSentryRunning] = useState<boolean>(false);
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false);
+  const [aliasModalOpen, setAliasModalOpen] = useState<boolean>(false);
 
   const [records, setRecords] = useState<EvidenceRecord[]>([]);
   const [orgReports, setOrgReports] = useState<OrganizationReport[]>([]);
@@ -63,6 +68,7 @@ export default function HomePage() {
   const [chainVerification, setChainVerification] = useState<ChainVerification | null>(null);
   const [shareTokens, setShareTokens] = useState<ShareToken[]>([]);
   const [safeOrgs, setSafeOrgs] = useState<CertifiedOrganization[]>([]);
+  const [personAliases, setPersonAliases] = useState<PersonAliasItem[]>([]);
 
   const [seeding, setSeeding] = useState<boolean>(false);
   const [gentleToast, setGentleToast] = useState<string | null>(null);
@@ -77,6 +83,7 @@ export default function HomePage() {
     setChainVerification(null);
     setShareTokens([]);
     setSafeOrgs([]);
+    setPersonAliases([]);
     setMenuOpen(false);
   }, []);
 
@@ -118,13 +125,14 @@ export default function HomePage() {
 
   const refreshAllData = useCallback(async (targetMode: DomainMode) => {
     try {
-      const [ev, reps, risk, chain, shares, orgs] = await Promise.all([
+      const [ev, reps, risk, chain, shares, orgs, aliases] = await Promise.all([
         fetchEvidence(targetMode),
         fetchOrgReports(targetMode),
         fetchRiskSummary(targetMode),
         verifyEvidenceChain(targetMode),
         fetchShareTokens(targetMode),
         fetchSafeIndex(targetMode),
+        fetchPersonAliases(),
       ]);
       setRecords(ev);
       setOrgReports(reps);
@@ -132,6 +140,7 @@ export default function HomePage() {
       setChainVerification(chain);
       setShareTokens(shares);
       setSafeOrgs(orgs);
+      setPersonAliases(aliases);
     } catch {
       // Handled via 401 listener if session expired
     }
@@ -223,6 +232,15 @@ export default function HomePage() {
             setCurrentUser(u);
             showToast("学校・匿名協力の設定を更新しました");
           }}
+        />
+      )}
+
+      {/* Owner-Only Person Alias Privacy Manager Modal */}
+      {aliasModalOpen && (
+        <PersonAliasModal
+          aliases={personAliases}
+          onClose={() => setAliasModalOpen(false)}
+          onChanged={() => fetchPersonAliases().then(setPersonAliases)}
         />
       )}
 
@@ -327,6 +345,21 @@ export default function HomePage() {
                     <Building2 className="w-3.5 h-3.5" />
                     <span>安心できる学校インデックス</span>
                   </Link>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setAliasModalOpen(true);
+                    }}
+                    data-testid="menu-person-aliases-btn"
+                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50 transition"
+                  >
+                    <Users className="w-3.5 h-3.5 text-[#2A6F68]" />
+                    <span>
+                      登場人物の仮名リスト（{personAliases.length}名）
+                    </span>
+                  </button>
 
                   <button
                     type="button"
@@ -465,7 +498,9 @@ export default function HomePage() {
           <EvidenceVault
             mode={mode}
             records={records}
+            personAliases={personAliases}
             onRecordCreated={() => refreshAllData(mode)}
+            onAliasesChanged={() => fetchPersonAliases().then(setPersonAliases)}
           />
         )}
 

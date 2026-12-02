@@ -7,7 +7,13 @@ import zlib
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
-from models import CertifiedOrganization, EvidenceRecord, OrganizationReport, ShareToken
+from models import (
+    CertifiedOrganization,
+    EvidenceRecord,
+    OrganizationReport,
+    PersonAlias,
+    ShareToken,
+)
 import security
 
 JST = timezone(timedelta(hours=9))
@@ -168,9 +174,45 @@ def seed_demo_data_for_user(db: Session, user_id: int) -> dict:
     db.query(EvidenceRecord).filter(EvidenceRecord.user_id == user_id).delete()
     db.query(OrganizationReport).filter(OrganizationReport.user_id == user_id).delete()
     db.query(ShareToken).filter(ShareToken.user_id == user_id).delete()
+    db.query(PersonAlias).filter(PersonAlias.user_id == user_id).delete()
     db.commit()
 
     now = datetime.now(JST)
+    now_iso = now.replace(microsecond=0).isoformat()
+
+    # Seed private person alias table for this user's demo scenario
+    demo_aliases = [
+        PersonAlias(
+            user_id=user_id,
+            real_name="田中",
+            alias_label="児童A",
+            role="target",
+            created_at=now_iso,
+        ),
+        PersonAlias(
+            user_id=user_id,
+            real_name="鈴木",
+            alias_label="児童B",
+            role="target",
+            created_at=now_iso,
+        ),
+        PersonAlias(
+            user_id=user_id,
+            real_name="佐藤",
+            alias_label="児童C",
+            role="friend",
+            created_at=now_iso,
+        ),
+        PersonAlias(
+            user_id=user_id,
+            real_name="高橋先生",
+            alias_label="担任T",
+            role="teacher",
+            created_at=now_iso,
+        ),
+    ]
+    db.add_all(demo_aliases)
+    db.flush()
 
     png_bytes = _generate_demo_notebook_png()
     wav_bytes = _generate_demo_sentry_wav()

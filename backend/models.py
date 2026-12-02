@@ -60,6 +60,9 @@ class User(Base):
     share_tokens = relationship(
         "ShareToken", back_populates="user", cascade="all, delete-orphan"
     )
+    person_aliases = relationship(
+        "PersonAlias", back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class SchoolTelemetry(Base):
@@ -264,7 +267,7 @@ class RecordHandoffToken(Base):
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     domain_mode = Column(String(20), nullable=False, default="school")
-    record_ids_json = Column(Text, nullable=False)  # JSON list of owned EvidenceRecord IDs
+    record_ids_json = Column(Text, nullable=False)
     message = Column(String(500), nullable=False, default="")
     expires_at = Column(String(40), nullable=False)
     claimed_by_user_id = Column(
@@ -272,4 +275,27 @@ class RecordHandoffToken(Base):
     )
     claimed_at = Column(String(40), nullable=True)
     created_at = Column(String(40), nullable=False)
+
+
+class PersonAlias(Base):
+    """Per-user private mapping between real spoken/typed names and safe pseudonyms (e.g. 児童A, 担任T)."""
+
+    __tablename__ = "person_aliases"
+    __table_args__ = (
+        UniqueConstraint("user_id", "real_name", name="uq_user_person_real_name"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    real_name = Column(String(120), nullable=False)
+    alias_label = Column(String(80), nullable=False)
+    role = Column(
+        String(30), nullable=False, default="target"
+    )  # target | friend | teacher | other
+    created_at = Column(String(40), nullable=False)
+
+    user = relationship("User", back_populates="person_aliases")
+
 
