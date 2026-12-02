@@ -1,0 +1,57 @@
+# ==========================================
+# Node / Next.js build & dependencies
+# ==========================================
+node_modules/
+**/node_modules/
+.next/
+**/.next/
+out/
+**/out/
+*.tsbuildinfo
+next-env.d.ts
+
+# ==========================================
+# Environment variables & secrets
+# ==========================================
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!frontend/.env.example
+*.pem
+*.key
+*.p12
+*credentials*.json
+*service-account*.json
+
+# ==========================================
+# Local SQLite DB & Uploaded Evidence Files
+# ==========================================
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backend/iijime.db
+backend/storage/*
+!backend/storage/.gitkeep
+
+# ==========================================
+# Python caches & virtual environments
+# ==========================================
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+ENV/
+
+# ==========================================
+# OS / IDE metadata
+# ==========================================
+.DS_Store
+Thumbs.db
+*.log
