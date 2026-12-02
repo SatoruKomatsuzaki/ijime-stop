@@ -2,8 +2,40 @@ from typing import List, Optional
 from pydantic import BaseModel, Field
 
 
+class UserOut(BaseModel):
+    id: int
+    email: str
+    name: str
+    picture: Optional[str] = None
+    created_at: str
+
+    model_config = {"from_attributes": True}
+
+
+class GoogleLoginRequest(BaseModel):
+    credential: str = Field(..., min_length=10)
+
+
+class DevLoginRequest(BaseModel):
+    email: str = Field(default="demo@iijime.local", max_length=255)
+    name: str = Field(default="ローカル確認用アカウント", max_length=200)
+
+
+class AuthTokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
+
+
+class AuthConfigOut(BaseModel):
+    google_client_id_configured: bool
+    dev_login_enabled: bool
+    environment: str
+
+
 class EvidenceRecordOut(BaseModel):
     id: int
+    user_id: int
     sequence_no: int
     domain_mode: str
     source_type: str
@@ -55,7 +87,7 @@ class OrganizationReportCreate(BaseModel):
     domain_mode: str = Field(default="school", pattern="^(school|workplace)$")
     reported_at_iso: str
     reported_to: str = Field(..., min_length=1, max_length=200)
-    report_method: str = Field(default="口頭・連絡帳", max_length=80)
+    report_method: str = Field(default="連絡帳・電話", max_length=80)
     report_summary: str = Field(..., min_length=1, max_length=4000)
     response_status: str = Field(
         default="unaddressed",
@@ -74,6 +106,7 @@ class OrganizationReportStatusUpdate(BaseModel):
 
 class OrganizationReportOut(BaseModel):
     id: int
+    user_id: int
     domain_mode: str
     reported_at_iso: str
     reported_to: str
@@ -98,7 +131,7 @@ class StatutoryRiskSummary(BaseModel):
     oldest_unresolved_reported_at: Optional[str] = None
     inaction_seconds: int
     inaction_days_float: float
-    risk_level: str  # critical | high | moderate | low
+    risk_level: str
     primary_law_title: str
     statutory_alert_headline: str
     statutory_reasons: List[str]
@@ -114,6 +147,7 @@ class ShareTokenCreate(BaseModel):
 
 class ShareTokenOut(BaseModel):
     id: int
+    user_id: int
     token: str
     domain_mode: str
     recipient_label: str
@@ -165,4 +199,3 @@ class AIStructureResponse(BaseModel):
     subjective_note: str
     attendance_status: str
     engine_used: str
-

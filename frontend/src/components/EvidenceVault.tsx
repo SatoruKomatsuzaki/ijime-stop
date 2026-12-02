@@ -11,14 +11,13 @@ import {
   Mic,
   Sparkles,
   Square,
-  Volume2,
   X,
 } from "lucide-react";
+import ProtectedAttachment from "./ProtectedAttachment";
 import {
   AIStructuredDraft,
   createEvidence,
   EvidenceRecord,
-  getEvidenceFileUrl,
   structureMemoWithAI,
 } from "@/lib/api";
 import { DOMAIN_CONFIG, DomainMode } from "@/lib/domainConfig";
@@ -863,9 +862,6 @@ export default function EvidenceVault({
           {diaryRecords.map((rec) => {
             const roleItem = dict.friendlyRoles.find((r) => r.value === rec.reporter_role);
             const attItem = dict.friendlyAttendance.find((a) => a.value === rec.attendance_status);
-            const fileUrl = rec.attachment_stored_name
-              ? getEvidenceFileUrl(rec.attachment_stored_name)
-              : null;
 
             return (
               <article
@@ -908,25 +904,10 @@ export default function EvidenceVault({
                   </div>
                 )}
 
-                {fileUrl && rec.attachment_mime?.startsWith("image/") && (
-                  <div className="pt-1">
-                    <img
-                      src={fileUrl}
-                      alt="添付した写真メモ"
-                      className="max-h-52 rounded-2xl border border-slate-200"
-                    />
-                  </div>
-                )}
-
-                {fileUrl && rec.attachment_mime?.startsWith("audio/") && (
-                  <div className="pt-1 space-y-1.5">
-                    <div className="text-xs font-medium text-[#2A6F68] flex items-center gap-1.5">
-                      <Volume2 className="w-3.5 h-3.5" />
-                      残した音声メモ
-                    </div>
-                    <audio controls preload="metadata" src={fileUrl} className="w-full h-9" />
-                  </div>
-                )}
+                <ProtectedAttachment
+                  storedName={rec.attachment_stored_name}
+                  mime={rec.attachment_mime}
+                />
               </article>
             );
           })}

@@ -13,7 +13,7 @@ import {
 import IijimeLogo from "@/components/IijimeLogo";
 import {
   fetchPublicShareBundle,
-  getEvidenceFileUrl,
+  getSharedEvidenceFileUrl,
   SharedBundle,
 } from "@/lib/api";
 import { DOMAIN_CONFIG, RESPONSE_STATUS_META } from "@/lib/domainConfig";
@@ -172,7 +172,7 @@ export default function SharedVerificationPage() {
             </h2>
             {bundle.evidence_records.map((rec) => {
               const fileUrl = rec.attachment_stored_name
-                ? getEvidenceFileUrl(rec.attachment_stored_name)
+                ? getSharedEvidenceFileUrl(token, rec.attachment_stored_name)
                 : null;
               return (
                 <div

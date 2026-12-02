@@ -1,7 +1,7 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import EscalationReport from "@/components/EscalationReport";
@@ -9,9 +9,11 @@ import IijimeLogo from "@/components/IijimeLogo";
 import {
   ChainVerification,
   EvidenceRecord,
+  fetchCurrentUser,
   fetchEvidence,
   fetchOrgReports,
   fetchRiskSummary,
+  getStoredToken,
   OrganizationReport,
   StatutoryRiskSummary,
   verifyEvidenceChain,
@@ -19,31 +21,51 @@ import {
 import { DomainMode } from "@/lib/domainConfig";
 
 function StandaloneReportContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const rawMode = searchParams.get("mode");
   const mode: DomainMode = rawMode === "workplace" ? "workplace" : "school";
 
+  const [authorized, setAuthorized] = useState<boolean>(false);
   const [records, setRecords] = useState<EvidenceRecord[]>([]);
   const [reports, setReports] = useState<OrganizationReport[]>([]);
   const [riskSummary, setRiskSummary] = useState<StatutoryRiskSummary | null>(null);
   const [chainVerification, setChainVerification] = useState<ChainVerification | null>(null);
 
   const loadAll = useCallback(async () => {
-    const [ev, rep, risk, chain] = await Promise.all([
-      fetchEvidence(mode),
-      fetchOrgReports(mode),
-      fetchRiskSummary(mode),
-      verifyEvidenceChain(mode),
-    ]);
-    setRecords(ev);
-    setReports(rep);
-    setRiskSummary(risk);
-    setChainVerification(chain);
-  }, [mode]);
+    if (!getStoredToken()) {
+      router.replace("/");
+      return;
+    }
+    try {
+      await fetchCurrentUser();
+      setAuthorized(true);
+      const [ev, rep, risk, chain] = await Promise.all([
+        fetchEvidence(mode),
+        fetchOrgReports(mode),
+        fetchRiskSummary(mode),
+        verifyEvidenceChain(mode),
+      ]);
+      setRecords(ev);
+      setReports(rep);
+      setRiskSummary(risk);
+      setChainVerification(chain);
+    } catch {
+      router.replace("/");
+    }
+  }, [mode, router]);
 
   useEffect(() => {
-    loadAll().catch(() => {});
+    loadAll();
   }, [loadAll]);
+
+  if (!authorized) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#FAF9F6] text-sm text-slate-500">
+        読み込み中…
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#FAF9F6] pb-12">

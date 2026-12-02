@@ -7,6 +7,7 @@ import {
   EyeOff,
   FileText,
   GraduationCap,
+  LogOut,
   Mic,
   MoreHorizontal,
   PenLine,
@@ -16,16 +17,21 @@ import CamouflageStudyApp from "@/components/CamouflageStudyApp";
 import EvidenceVault from "@/components/EvidenceVault";
 import IijimeLogo from "@/components/IijimeLogo";
 import InactionTracker from "@/components/InactionTracker";
+import LoginScreen from "@/components/LoginScreen";
 import SentryEngine from "@/components/SentryEngine";
 import {
+  AuthUser,
   CertifiedOrganization,
   ChainVerification,
+  clearStoredToken,
   EvidenceRecord,
+  fetchCurrentUser,
   fetchEvidence,
   fetchOrgReports,
   fetchRiskSummary,
   fetchSafeIndex,
   fetchShareTokens,
+  getStoredToken,
   OrganizationReport,
   seedDemoData,
   ShareToken,
@@ -37,8 +43,10 @@ import { DomainMode } from "@/lib/domainConfig";
 type MainTab = "record" | "voice" | "consult";
 
 export default function HomePage() {
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+
   const [mode, setMode] = useState<DomainMode>("school");
-  // Default initial screen is immediately Tab 1: 【記録する】
   const [activeTab, setActiveTab] = useState<MainTab>("record");
   const [camouflageActive, setCamouflageActive] = useState<boolean>(false);
   const [sentryRunning, setSentryRunning] = useState<boolean>(false);
@@ -55,6 +63,46 @@ export default function HomePage() {
   const [gentleToast, setGentleToast] = useState<string | null>(null);
 
   const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const resetUserSessionState = useCallback(() => {
+    setCurrentUser(null);
+    setRecords([]);
+    setOrgReports([]);
+    setRiskSummary(null);
+    setChainVerification(null);
+    setShareTokens([]);
+    setSafeOrgs([]);
+    setMenuOpen(false);
+  }, []);
+
+  // Verify existing JWT session on initial load & subscribe to 401 unauthorized events
+  useEffect(() => {
+    const onUnauthorized = () => {
+      resetUserSessionState();
+    };
+    window.addEventListener("iijime-unauthorized", onUnauthorized);
+
+    const token = getStoredToken();
+    if (!token) {
+      setAuthChecking(false);
+    } else {
+      fetchCurrentUser()
+        .then((user) => {
+          setCurrentUser(user);
+        })
+        .catch(() => {
+          clearStoredToken();
+          setCurrentUser(null);
+        })
+        .finally(() => {
+          setAuthChecking(false);
+        });
+    }
+
+    return () => {
+      window.removeEventListener("iijime-unauthorized", onUnauthorized);
+    };
+  }, [resetUserSessionState]);
 
   const showToast = (msg: string) => {
     setGentleToast(msg);
@@ -80,24 +128,25 @@ export default function HomePage() {
       setShareTokens(shares);
       setSafeOrgs(orgs);
     } catch {
-      // Keep UI calm if offline momentarily
+      // Handled via 401 listener if session expired
     }
   }, []);
 
   useEffect(() => {
+    if (!currentUser) return;
     refreshAllData(mode);
-  }, [mode, refreshAllData]);
+  }, [currentUser, mode, refreshAllData]);
 
   // Escape key shortcut for instant Camouflage Mode toggle
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && currentUser) {
         setCamouflageActive((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [currentUser]);
 
   // Close dropdown menu when clicking outside
   useEffect(() => {
@@ -116,7 +165,7 @@ export default function HomePage() {
     try {
       await seedDemoData();
       await refreshAllData(mode);
-      showToast("サンプルの記録データを読み込みました");
+      showToast("あなたのアカウント内にサンプルデータを読み込みました");
     } finally {
       setSeeding(false);
     }
@@ -127,6 +176,23 @@ export default function HomePage() {
     setMenuOpen(false);
     showToast(nextMode === "school" ? "学校モードに切り替えました" : "職場モードに切り替えました");
   };
+
+  const handleLogout = () => {
+    clearStoredToken();
+    resetUserSessionState();
+  };
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#FAF9F6] text-sm text-slate-400">
+        読み込み中…
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return <LoginScreen onAuthenticated={(user) => setCurrentUser(user)} />;
+  }
 
   const unresolvedDays =
     (riskSummary?.unresolved_report_count ?? 0) > 0
@@ -143,7 +209,7 @@ export default function HomePage() {
         />
       )}
 
-      {/* Clean Minimal Header: Logo + Hide Button + Menu ONLY */}
+      {/* Clean Minimal Header: Logo + Hide Button + Menu */}
       <header
         onDoubleClick={() => setCamouflageActive(true)}
         className="no-print sticky top-0 z-30 bg-[#FAF9F6]/95 backdrop-blur border-b border-[#E6ECEA]"
@@ -171,22 +237,34 @@ export default function HomePage() {
               <span>かくす</span>
             </button>
 
-            {/* Clean Menu Dropdown (Mode Switch + Demo Data) */}
+            {/* Clean Menu Dropdown (Account Info + Mode Switch + Demo Data + Logout) */}
             <div ref={menuRef} className="relative">
               <button
                 type="button"
                 onClick={() => setMenuOpen((v) => !v)}
                 data-testid="header-menu-btn"
                 aria-label="メニュー"
-                className="inline-flex items-center gap-1 px-3.5 py-2 rounded-full bg-white border border-[#DCE5E3] hover:bg-slate-50 text-sm font-medium text-[#334155] transition"
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white border border-[#DCE5E3] hover:bg-slate-50 text-sm font-medium text-[#334155] transition"
               >
+                <span className="w-6 h-6 rounded-full bg-[#2A6F68] text-white text-xs font-bold flex items-center justify-center">
+                  {currentUser.name.slice(0, 1).toUpperCase()}
+                </span>
                 <MoreHorizontal className="w-4 h-4" />
-                <span className="hidden sm:inline text-xs font-semibold">メニュー</span>
               </button>
 
               {menuOpen && (
-                <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-white border border-[#E2EAE8] shadow-lg p-2 z-50 space-y-1">
-                  <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-400">
+                <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white border border-[#E2EAE8] shadow-lg p-2.5 z-50 space-y-1">
+                  {/* Logged-in Account Info */}
+                  <div className="px-3 py-2.5 rounded-xl bg-[#F8FAF9] border border-[#EAF0EE] mb-1">
+                    <div className="text-xs font-bold text-[#334155] truncate">
+                      {currentUser.name}
+                    </div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      {currentUser.email}
+                    </div>
+                  </div>
+
+                  <div className="px-3 pt-1.5 pb-0.5 text-[11px] font-semibold text-slate-400">
                     モード切り替え
                   </div>
                   <button
@@ -232,6 +310,16 @@ export default function HomePage() {
                   >
                     <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
                     <span>{seeding ? "読み込み中..." : "サンプルデータを読み込む"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    data-testid="logout-btn"
+                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold text-[#9E473B] hover:bg-[#FDF2F0] transition"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>ログアウト</span>
                   </button>
                 </div>
               )}
@@ -301,7 +389,7 @@ export default function HomePage() {
           </button>
         </nav>
 
-        {/* Subtle Amber Elapsed Days Pill above Record/Voice tabs (non-intimidating, clickable) */}
+        {/* Subtle Amber Elapsed Days Pill above Record/Voice tabs */}
         {unresolvedDays !== null && unresolvedDays > 0 && activeTab !== "consult" && (
           <div className="mt-4 flex justify-center">
             <button
@@ -320,7 +408,6 @@ export default function HomePage() {
 
       {/* Main Single-Column Spacious Content */}
       <main className="flex-1 w-full px-4 py-5 pb-16">
-        {/* Keep Voice Guard mounted so 1-minute memory loop continues across tabs & stealth mode */}
         <div className={activeTab === "voice" ? "block" : "hidden"}>
           <SentryEngine
             mode={mode}

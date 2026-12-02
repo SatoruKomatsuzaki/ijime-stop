@@ -11,15 +11,35 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from ai_structurer import structure_free_text
-from database import Base, SessionLocal, engine, get_db
-from models import CertifiedOrganization, EvidenceRecord, OrganizationReport, ShareToken
+from auth import (
+    create_access_token,
+    get_current_user,
+    get_environment,
+    get_google_client_id,
+    get_or_create_user,
+    is_dev_login_allowed,
+    is_production,
+    verify_google_credential,
+)
+from database import SessionLocal, ensure_schema_up_to_date, get_db
+from models import (
+    CertifiedOrganization,
+    EvidenceRecord,
+    OrganizationReport,
+    ShareToken,
+    User,
+)
 from schemas import (
     AIStructureRequest,
     AIStructureResponse,
+    AuthConfigOut,
+    AuthTokenOut,
     CertifiedOrganizationOut,
     ChainBlockCheck,
     ChainVerificationOut,
+    DevLoginRequest,
     EvidenceRecordOut,
+    GoogleLoginRequest,
     OrganizationReportCreate,
     OrganizationReportOut,
     OrganizationReportStatusUpdate,
@@ -27,46 +47,39 @@ from schemas import (
     ShareTokenCreate,
     ShareTokenOut,
     StatutoryRiskSummary,
+    UserOut,
 )
-from security import (
-    ALLOWED_EXTENSIONS,
-    GENESIS_HASH,
-    compute_evidence_hash,
-    compute_org_report_hash,
-    resolve_safe_storage_file,
-    validate_and_store_upload,
-)
-from seed import seed_demo_data
+import security
+from seed import seed_certified_organizations_if_empty, seed_demo_data_for_user
 
 JST = timezone(timedelta(hours=9))
 
-# Ensure SQLite tables exist immediately on import as well as during lifespan
-Base.metadata.create_all(bind=engine)
+ensure_schema_up_to_date()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    ensure_schema_up_to_date()
     db = SessionLocal()
     try:
-        if db.query(EvidenceRecord).count() == 0:
-            seed_demo_data(db)
+        seed_certified_organizations_if_empty(db)
     finally:
         db.close()
     yield
 
 
+_HIDE_DOCS = is_production()
+
 app = FastAPI(
     title="iijime (SafeNote Sentry) API",
-    description=(
-        "構造的ないじめ・ハラスメント撲滅のための改ざん防止証拠保全・説明責任レポート基盤 API "
-        "（私刑・一般晒し機能を排除し、公的機関・管理職への客観証跡提出に特化）"
-    ),
-    version="1.0.0",
+    description="Google OAuth + JWT認証によるユーザー別完全分離型・改ざん防止証拠保全API",
+    version="2.0.0",
     lifespan=lifespan,
+    docs_url=None if _HIDE_DOCS else "/docs",
+    redoc_url=None if _HIDE_DOCS else "/redoc",
+    openapi_url=None if _HIDE_DOCS else "/openapi.json",
 )
 
-# Explicit CORS policy allowing Frontend on Port 3001 + Cloud Run origins via CORS_ORIGINS
 _extra_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
 ALLOWED_CORS_ORIGINS = list(
     dict.fromkeys(
@@ -87,15 +100,15 @@ app.add_middleware(
 )
 
 
-def _verify_chain_internal(db: Session, mode: str) -> ChainVerificationOut:
+def _verify_chain_for_user(db: Session, user_id: int, mode: str) -> ChainVerificationOut:
     records = (
         db.query(EvidenceRecord)
-        .filter(EvidenceRecord.domain_mode == mode)
+        .filter(EvidenceRecord.user_id == user_id, EvidenceRecord.domain_mode == mode)
         .order_by(EvidenceRecord.sequence_no.asc(), EvidenceRecord.id.asc())
         .all()
     )
     now_iso = datetime.now(JST).isoformat()
-    expected_prev = GENESIS_HASH
+    expected_prev = security.GENESIS_HASH
     all_valid = True
     blocks: List[ChainBlockCheck] = []
 
@@ -105,13 +118,14 @@ def _verify_chain_internal(db: Session, mode: str) -> ChainVerificationOut:
         file_ok = True
         if rec.attachment_stored_name or rec.file_sha256:
             try:
-                fpath = resolve_safe_storage_file(rec.attachment_stored_name or "")
+                fpath = security.resolve_safe_storage_file(rec.attachment_stored_name or "")
                 disk_sha = hashlib.sha256(fpath.read_bytes()).hexdigest()
                 file_ok = disk_sha == rec.file_sha256
             except Exception:
                 file_ok = False
 
-        recalculated = compute_evidence_hash(
+        recalculated = security.compute_evidence_hash(
+            user_id=rec.user_id,
             prev_hash=rec.prev_hash,
             recorded_at_iso=rec.recorded_at_iso,
             domain_mode=rec.domain_mode,
@@ -144,7 +158,7 @@ def _verify_chain_internal(db: Session, mode: str) -> ChainVerificationOut:
         )
         expected_prev = rec.current_hash
 
-    head_hash = records[-1].current_hash if records else GENESIS_HASH
+    head_hash = records[-1].current_hash if records else security.GENESIS_HASH
     status_label = (
         "Tamper-Check Passed（全ブロック・添付証跡のSHA-256整合性確認済）"
         if all_valid
@@ -156,22 +170,22 @@ def _verify_chain_internal(db: Session, mode: str) -> ChainVerificationOut:
         status_label=status_label,
         total_records=len(records),
         verified_at_iso=now_iso,
-        genesis_hash=GENESIS_HASH,
+        genesis_hash=security.GENESIS_HASH,
         head_hash=head_hash,
         blocks=blocks,
     )
 
 
-def _compute_risk_summary_internal(db: Session, mode: str) -> StatutoryRiskSummary:
+def _compute_risk_for_user(db: Session, user_id: int, mode: str) -> StatutoryRiskSummary:
     records = (
         db.query(EvidenceRecord)
-        .filter(EvidenceRecord.domain_mode == mode)
+        .filter(EvidenceRecord.user_id == user_id, EvidenceRecord.domain_mode == mode)
         .order_by(EvidenceRecord.sequence_no.asc())
         .all()
     )
     reports = (
         db.query(OrganizationReport)
-        .filter(OrganizationReport.domain_mode == mode)
+        .filter(OrganizationReport.user_id == user_id, OrganizationReport.domain_mode == mode)
         .order_by(OrganizationReport.reported_at_iso.asc())
         .all()
     )
@@ -204,74 +218,70 @@ def _compute_risk_summary_internal(db: Session, mode: str) -> StatutoryRiskSumma
         primary_law = "いじめ防止対策推進法 第23条（通報・組織対応義務）・第28条第1項（重大事態）"
         if sep_count > 0 or abs_count > 0:
             reasons.append(
-                f"登校困難シグナル：保健室・別室登校記録 {sep_count}件、欠席記録 {abs_count}件が累積しており、"
-                "法第28条第1項第1号（心身の苦痛・重大な被害）および第2号（相当期間の欠席に至る前段階）の重大事態リスクに該当。"
+                f"登校困難シグナル：保健室・別室記録 {sep_count}件、欠席記録 {abs_count}件が確認されており、"
+                "法第28条第1項第1号（心身の苦痛・重大な被害）および第2号（相当期間の欠席に至るリスク）への配慮が必要。"
             )
         if inaction_days >= 2.0 and len(unresolved) > 0:
             reasons.append(
-                f"組織的不作為：初回相談・報告から {inaction_days:.1f}日間（48時間基準を大幅超過）にわたり「未対応・様子見」が継続。"
-                "法第23条第2項が禁じる『担任個人の抱え込み』および組織的対応義務違反の疑い。"
+                f"初期対応経過：初回相談から {inaction_days:.1f}日間が経過しており、法第22条・第23条に基づく学校いじめ対策組織での組織的対応が求められます。"
             )
         if total_ev >= 2:
             reasons.append(
-                f"反復性・客観証跡：当事者記録に加え第三者（友人等）証言 {witness_ev}件・音声証跡 {audio_ev}件を含む計 {total_ev}件がハッシュ保全済。"
+                f"継続記録：第三者証言 {witness_ev}件・音声証跡 {audio_ev}件を含む計 {total_ev}件の記録が時系列で保全済。"
             )
 
         if (sep_count + abs_count >= 1 and inaction_days >= 3.0) or (abs_count >= 1 and total_ev >= 3):
             risk_level = "critical"
-            headline = "【重大警告】いじめ防止対策推進法 第28条『重大事態』該当リスク ＆ 第23条 組織対応義務違反の恐れ"
+            headline = "いじめ防止対策推進法 第28条『重大事態』該当リスクおよび第23条（組織的対応義務）に関する要請"
         elif sep_count + abs_count >= 1 or inaction_days >= 2.0 or total_ev >= 2:
             risk_level = "high"
-            headline = "【警戒】いじめ防止対策推進法 第22条・第23条に基づく『学校いじめ対策組織』即時招集要請レベル"
+            headline = "いじめ防止対策推進法 第22条・第23条に基づく学校いじめ対策組織での対応要請"
         elif total_ev >= 1:
             risk_level = "moderate"
-            headline = "【初期保全中】48時間以内の学校側初期対応・安全確保措置を確認してください"
+            headline = "初期記録保全済（48時間以内の安全確保措置確認）"
         else:
             risk_level = "low"
-            headline = "記録待機中（事案発生時は5W1H客観ログまたはSentry録音で保全してください）"
+            headline = "記録待機中"
 
         actions = [
-            "担任個人宛ての口頭相談を終了し、本システムの『客観エスカレーション報告書（A4/PDF）』を校長・教頭へ書面提出（回答期限7日以内を明記）",
-            "いじめ防止対策推進法第22条に基づく『学校いじめ対策組織』での検討結果および安全確保計画の書面開示を要請",
-            "改善または組織招集が確認できない場合、トークン付き限定検証リンクを市区町村『教育委員会 指導課』または法務局『子どもの人権110番』へ提出",
+            "本書面を学校長・教頭へ提出し、法第22条『学校いじめ対策組織』での事実確認および安全確保策の回答を依頼",
+            "改善が確認できない場合、市区町村の教育委員会または法務局へ限定共有リンクを開示",
         ]
     else:
-        primary_law = "労働施策総合推進法 第30条の2（パワハラ防止措置義務）・労働契約法 第5条（安全配慮義務）"
+        primary_law = "労働施策総合推進法 第30条の2（雇用管理上の措置義務）・労働契約法 第5条（安全配慮義務）"
         if sep_count > 0 or abs_count > 0:
             reasons.append(
-                f"就業困難・健康被害：別室/在宅退避 {sep_count}件、休職・欠勤 {abs_count}件が発生しており、"
-                "労働契約法第5条（安全配慮義務違反）および労災認定基準上の強い心理的負荷に該当するリスク。"
+                f"就業への影響：退避勤務 {sep_count}件、休職・欠勤 {abs_count}件が発生しており、安全配慮義務上の速やかな環境調整が必要。"
             )
         if inaction_days >= 2.0 and len(unresolved) > 0:
             reasons.append(
-                f"相談窓口の不作為：初回通報から {inaction_days:.1f}日間、具体的な事実調査・ライン分離措置が未実施（労働施策総合推進法第30条の2違反リスク）。"
+                f"相談後経過：初回相談から {inaction_days:.1f}日間、具体的な事実調査・ライン分離措置が未完了。"
             )
         if total_ev >= 2:
             reasons.append(
-                f"客観証跡の確立：同僚証言 {witness_ev}件・音声証跡 {audio_ev}件を含む計 {total_ev}件がSHA-256チェーンで改ざん不能化済。"
+                f"客観証跡：同僚証言 {witness_ev}件・音声証跡 {audio_ev}件を含む計 {total_ev}件がSHA-256保全済。"
             )
 
         if (sep_count + abs_count >= 1 and inaction_days >= 3.0) or (abs_count >= 1 and total_ev >= 2):
             risk_level = "critical"
-            headline = "【重大警告】労働施策総合推進法（措置義務違反）＆ 労働契約法第5条『安全配慮義務違反』該当リスク"
+            headline = "労働施策総合推進法 第30条の2および労働契約法 第5条（安全配慮義務）に基づく措置要請"
         elif sep_count + abs_count >= 1 or inaction_days >= 2.0 or total_ev >= 2:
             risk_level = "high"
-            headline = "【警戒】人事責任者・監査役への即時エスカレーションおよび就業環境分離要請レベル"
+            headline = "人事責任者・コンプライアンス窓口による事実調査および就業環境配慮要請"
         elif total_ev >= 1:
             risk_level = "moderate"
-            headline = "【初期保全中】相談窓口からの48時間以内一次対応・調査開始を確認してください"
+            headline = "初期記録保全済"
         else:
             risk_level = "low"
-            headline = "記録待機中（ハラスメント発生時は客観事実ログまたはSentry録音で保全してください）"
+            headline = "記録待機中"
 
         actions = [
-            "『客観エスカレーション報告書（A4/PDF）』を人事労務責任者・コンプライアンス統括部門へ提出し、調査開始と暫定ライン分離を要請",
-            "相談を理由とする不利益取扱い禁止（労働施策総合推進法第30条の2第2項）を書面上で明示通告",
-            "社内対応が停滞する場合、都道府県労働局『総合労働相談コーナー』・労働基準監督署・代理人弁護士へ限定検証リンクを共有",
+            "本書面を人事労務責任者へ提出し、事実確認および業務ライン分離を依頼",
+            "対応が停滞する場合、都道府県労働局（総合労働相談コーナー）・労働基準監督署・弁護士へ相談",
         ]
 
     if not reasons:
-        reasons.append("現在登録されている重大放置アラート要因はありません。")
+        reasons.append("特記事項なし")
 
     return StatutoryRiskSummary(
         domain_mode=mode,
@@ -292,34 +302,123 @@ def _compute_risk_summary_internal(db: Session, mode: str) -> StatutoryRiskSumma
     )
 
 
+def _validate_active_share_token(db: Session, token: str) -> ShareToken:
+    share = db.query(ShareToken).filter(ShareToken.token == token).first()
+    if not share:
+        raise HTTPException(status_code=404, detail="無効または存在しない共有リンクです。")
+    if share.is_revoked:
+        raise HTTPException(status_code=403, detail="この共有リンクは作成者により無効化されています。")
+
+    now = datetime.now(JST)
+    try:
+        exp_dt = datetime.fromisoformat(share.expires_at_iso)
+        if exp_dt.tzinfo is None:
+            exp_dt = exp_dt.replace(tzinfo=JST)
+        if now > exp_dt:
+            raise HTTPException(status_code=403, detail="この共有リンクは有効期限が切れています。")
+    except ValueError:
+        pass
+    return share
+
+
+# ==============================================================================
+# PUBLIC ENDPOINTS (/health, /api/health, /api/auth/*, /api/share/{token})
+# ==============================================================================
+@app.get("/health")
 @app.get("/api/health")
 def health_check():
     return {
         "status": "ok",
         "service": "iijime SafeNote Sentry API",
         "port": 8001,
-        "anti_vigilante_policy": "enabled_no_public_doxxing",
+        "environment": get_environment(),
     }
 
 
+@app.get("/api/auth/config", response_model=AuthConfigOut)
+def get_auth_config():
+    return AuthConfigOut(
+        google_client_id_configured=bool(get_google_client_id()),
+        dev_login_enabled=is_dev_login_allowed(),
+        environment=get_environment(),
+    )
+
+
+@app.post("/api/auth/google", response_model=AuthTokenOut)
+def login_with_google(payload: GoogleLoginRequest, db: Session = Depends(get_db)):
+    id_info = verify_google_credential(payload.credential)
+    user, _ = get_or_create_user(
+        db,
+        google_sub=str(id_info["sub"]),
+        email=str(id_info["email"]),
+        name=str(id_info.get("name") or id_info["email"].split("@")[0]),
+        picture=id_info.get("picture"),
+    )
+    token = create_access_token(user_id=user.id, email=user.email)
+    return AuthTokenOut(access_token=token, user=user)
+
+
+@app.post("/api/auth/dev-login", response_model=AuthTokenOut)
+def dev_login(
+    payload: DevLoginRequest = DevLoginRequest(),
+    db: Session = Depends(get_db),
+):
+    if not is_dev_login_allowed():
+        raise HTTPException(
+            status_code=403,
+            detail="本番環境または GOOGLE_CLIENT_ID 設定済環境ではローカル開発ログインは無効化されています。",
+        )
+
+    clean_email = payload.email.strip().lower() or "demo@iijime.local"
+    clean_name = payload.name.strip() or "ローカル確認用アカウント"
+    user, created = get_or_create_user(
+        db,
+        google_sub=f"dev:{clean_email}",
+        email=clean_email,
+        name=clean_name,
+        picture=None,
+    )
+
+    # Seed sample data only on initial creation of the default local walkthrough user
+    if created and clean_email == "demo@iijime.local":
+        seed_demo_data_for_user(db, user.id)
+
+    token = create_access_token(user_id=user.id, email=user.email)
+    return AuthTokenOut(access_token=token, user=user)
+
+
+@app.get("/api/auth/me", response_model=UserOut)
+def get_me(current_user: User = Depends(get_current_user)):
+    return current_user
+
+
+# ==============================================================================
+# AUTHENTICATED & STRICTLY USER-ISOLATED ENDPOINTS
+# ==============================================================================
 @app.post("/api/ai/structure", response_model=AIStructureResponse)
-def ai_structure_memo(payload: AIStructureRequest):
+def ai_structure_memo(
+    payload: AIStructureRequest,
+    current_user: User = Depends(get_current_user),
+):
+    _ = current_user
     clean_text = payload.text.strip()
     if not clean_text:
         raise HTTPException(status_code=400, detail="整理するテキストを入力してください。")
-    structured = structure_free_text(
+    return structure_free_text(
         text=clean_text,
         domain_mode=payload.domain_mode,
         client_now_iso=payload.client_now_iso,
     )
-    return structured
 
 
 @app.post("/api/demo/seed")
-def reset_and_seed_demo(db: Session = Depends(get_db)):
-    result = seed_demo_data(db)
+def reset_and_seed_demo_for_current_user(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    result = seed_demo_data_for_user(db, current_user.id)
     return {
-        "message": "リアル検証用サンプル事案データを投入・ハッシュチェーン再構築しました。",
+        "message": "あなたのアカウント領域にサンプルデータを読み込みました。",
         **result,
     }
 
@@ -327,11 +426,15 @@ def reset_and_seed_demo(db: Session = Depends(get_db)):
 @app.get("/api/evidence", response_model=List[EvidenceRecordOut])
 def list_evidence(
     mode: str = Query(default="school", pattern="^(school|workplace)$"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     return (
         db.query(EvidenceRecord)
-        .filter(EvidenceRecord.domain_mode == mode)
+        .filter(
+            EvidenceRecord.user_id == current_user.id,
+            EvidenceRecord.domain_mode == mode,
+        )
         .order_by(EvidenceRecord.sequence_no.asc(), EvidenceRecord.id.asc())
         .all()
     )
@@ -351,6 +454,7 @@ async def create_evidence(
     peak_decibel: Optional[float] = Form(default=None),
     buffer_seconds: Optional[int] = Form(default=None),
     attachment: Optional[UploadFile] = File(default=None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     if domain_mode not in ("school", "workplace"):
@@ -365,19 +469,22 @@ async def create_evidence(
     clean_fact = objective_fact.strip()
     clean_loc = location.strip()
     if not clean_fact or not clean_loc:
-        raise HTTPException(status_code=400, detail="発生場所と客観的事実は必須項目です。")
+        raise HTTPException(status_code=400, detail="発生場所と記録内容は必須項目です。")
 
     upload_meta = None
     if attachment is not None and attachment.filename:
-        upload_meta = await validate_and_store_upload(attachment)
+        upload_meta = await security.validate_and_store_upload(attachment)
 
     last_record = (
         db.query(EvidenceRecord)
-        .filter(EvidenceRecord.domain_mode == domain_mode)
+        .filter(
+            EvidenceRecord.user_id == current_user.id,
+            EvidenceRecord.domain_mode == domain_mode,
+        )
         .order_by(EvidenceRecord.sequence_no.desc(), EvidenceRecord.id.desc())
         .first()
     )
-    prev_hash = last_record.current_hash if last_record else GENESIS_HASH
+    prev_hash = last_record.current_hash if last_record else security.GENESIS_HASH
     next_seq = (last_record.sequence_no + 1) if last_record else 1
 
     recorded_at_iso = datetime.now(JST).replace(microsecond=0).isoformat()
@@ -385,7 +492,8 @@ async def create_evidence(
     clean_subj = subjective_note.strip()
     file_sha256 = upload_meta["file_sha256"] if upload_meta else None
 
-    current_hash = compute_evidence_hash(
+    current_hash = security.compute_evidence_hash(
+        user_id=current_user.id,
         prev_hash=prev_hash,
         recorded_at_iso=recorded_at_iso,
         domain_mode=domain_mode,
@@ -401,6 +509,7 @@ async def create_evidence(
     )
 
     new_rec = EvidenceRecord(
+        user_id=current_user.id,
         sequence_no=next_seq,
         domain_mode=domain_mode,
         source_type=source_type,
@@ -429,25 +538,98 @@ async def create_evidence(
     return new_rec
 
 
+@app.delete("/api/evidence/{record_id}")
+def delete_evidence(
+    record_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    rec = db.query(EvidenceRecord).filter(EvidenceRecord.id == record_id).first()
+    if not rec:
+        raise HTTPException(status_code=404, detail="記録が見つかりません。")
+    if rec.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="他のユーザーの記録にはアクセスできません。")
+
+    target_mode = rec.domain_mode
+    if rec.attachment_stored_name:
+        try:
+            fpath = security.resolve_safe_storage_file(rec.attachment_stored_name)
+            fpath.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    db.delete(rec)
+    db.flush()
+
+    # Re-sequence and re-link the user's independent hash chain cleanly
+    remaining = (
+        db.query(EvidenceRecord)
+        .filter(
+            EvidenceRecord.user_id == current_user.id,
+            EvidenceRecord.domain_mode == target_mode,
+        )
+        .order_by(EvidenceRecord.sequence_no.asc(), EvidenceRecord.id.asc())
+        .all()
+    )
+    prev_h = security.GENESIS_HASH
+    for idx, item in enumerate(remaining, start=1):
+        item.sequence_no = idx
+        item.prev_hash = prev_h
+        item.current_hash = security.compute_evidence_hash(
+            user_id=item.user_id,
+            prev_hash=prev_h,
+            recorded_at_iso=item.recorded_at_iso,
+            domain_mode=item.domain_mode,
+            occurred_at=item.occurred_at,
+            location=item.location,
+            reporter_role=item.reporter_role,
+            involved_parties=item.involved_parties,
+            objective_fact=item.objective_fact,
+            subjective_note=item.subjective_note,
+            attendance_status=item.attendance_status,
+            source_type=item.source_type,
+            file_sha256=item.file_sha256,
+        )
+        prev_h = item.current_hash
+
+    db.commit()
+    return {"deleted": True, "id": record_id}
+
+
 @app.get("/api/evidence/verify-chain", response_model=ChainVerificationOut)
 def verify_evidence_chain(
     mode: str = Query(default="school", pattern="^(school|workplace)$"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return _verify_chain_internal(db, mode)
+    return _verify_chain_for_user(db, current_user.id, mode)
 
 
 @app.get("/api/files/{stored_name}")
-def get_evidence_file(stored_name: str):
-    fpath = resolve_safe_storage_file(stored_name)
+def get_evidence_file(
+    stored_name: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    owner_rec = (
+        db.query(EvidenceRecord)
+        .filter(EvidenceRecord.attachment_stored_name == stored_name)
+        .first()
+    )
+    if not owner_rec:
+        raise HTTPException(status_code=404, detail="証跡ファイルが見つかりません。")
+    if owner_rec.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="他のユーザーの証跡ファイルにはアクセスできません。")
+
+    fpath = security.resolve_safe_storage_file(stored_name)
     ext = fpath.suffix.lower()
-    media_type = ALLOWED_EXTENSIONS.get(ext, "application/octet-stream")
+    media_type = security.ALLOWED_EXTENSIONS.get(ext, "application/octet-stream")
     return FileResponse(
         path=fpath,
         media_type=media_type,
         headers={
             "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, max-age=3600",
+            "Cache-Control": "private, no-store",
         },
     )
 
@@ -455,18 +637,26 @@ def get_evidence_file(stored_name: str):
 @app.get("/api/org-reports", response_model=List[OrganizationReportOut])
 def list_org_reports(
     mode: str = Query(default="school", pattern="^(school|workplace)$"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     return (
         db.query(OrganizationReport)
-        .filter(OrganizationReport.domain_mode == mode)
+        .filter(
+            OrganizationReport.user_id == current_user.id,
+            OrganizationReport.domain_mode == mode,
+        )
         .order_by(OrganizationReport.reported_at_iso.asc(), OrganizationReport.id.asc())
         .all()
     )
 
 
 @app.post("/api/org-reports", response_model=OrganizationReportOut)
-def create_org_report(payload: OrganizationReportCreate, db: Session = Depends(get_db)):
+def create_org_report(
+    payload: OrganizationReportCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     try:
         parsed_dt = datetime.fromisoformat(payload.reported_at_iso)
         if parsed_dt.tzinfo is None:
@@ -480,7 +670,7 @@ def create_org_report(payload: OrganizationReportCreate, db: Session = Depends(g
         if payload.response_status in ("guided", "escalated", "resolved")
         else None
     )
-    r_hash = compute_org_report_hash(
+    r_hash = security.compute_org_report_hash(
         domain_mode=payload.domain_mode,
         reported_at_iso=normalized_iso,
         reported_to=payload.reported_to.strip(),
@@ -490,6 +680,7 @@ def create_org_report(payload: OrganizationReportCreate, db: Session = Depends(g
         response_note=payload.response_note.strip(),
     )
     rep = OrganizationReport(
+        user_id=current_user.id,
         domain_mode=payload.domain_mode,
         reported_at_iso=normalized_iso,
         reported_to=payload.reported_to.strip(),
@@ -510,11 +701,14 @@ def create_org_report(payload: OrganizationReportCreate, db: Session = Depends(g
 def update_org_report_status(
     report_id: int,
     payload: OrganizationReportStatusUpdate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     rep = db.query(OrganizationReport).filter(OrganizationReport.id == report_id).first()
     if not rep:
-        raise HTTPException(status_code=404, detail="対象の学校・組織報告履歴が見つかりません。")
+        raise HTTPException(status_code=404, detail="対象の相談履歴が見つかりません。")
+    if rep.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="他のユーザーの相談履歴にはアクセスできません。")
 
     rep.response_status = payload.response_status
     rep.response_note = payload.response_note.strip()
@@ -523,7 +717,7 @@ def update_org_report_status(
     else:
         rep.responded_at_iso = None
 
-    rep.record_hash = compute_org_report_hash(
+    rep.record_hash = security.compute_org_report_hash(
         domain_mode=rep.domain_mode,
         reported_at_iso=rep.reported_at_iso,
         reported_to=rep.reported_to,
@@ -540,30 +734,40 @@ def update_org_report_status(
 @app.get("/api/analytics/risk", response_model=StatutoryRiskSummary)
 def get_statutory_risk(
     mode: str = Query(default="school", pattern="^(school|workplace)$"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return _compute_risk_summary_internal(db, mode)
+    return _compute_risk_for_user(db, current_user.id, mode)
 
 
 @app.get("/api/shares", response_model=List[ShareTokenOut])
 def list_share_tokens(
     mode: str = Query(default="school", pattern="^(school|workplace)$"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     return (
         db.query(ShareToken)
-        .filter(ShareToken.domain_mode == mode)
+        .filter(
+            ShareToken.user_id == current_user.id,
+            ShareToken.domain_mode == mode,
+        )
         .order_by(ShareToken.id.desc())
         .all()
     )
 
 
 @app.post("/api/shares", response_model=ShareTokenOut)
-def create_share_token(payload: ShareTokenCreate, db: Session = Depends(get_db)):
+def create_share_token(
+    payload: ShareTokenCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     now = datetime.now(JST).replace(microsecond=0)
     expires = now + timedelta(hours=payload.expires_hours)
     token_str = f"vfy_{secrets.token_urlsafe(20)}"
     share = ShareToken(
+        user_id=current_user.id,
         token=token_str,
         domain_mode=payload.domain_mode,
         recipient_label=payload.recipient_label.strip(),
@@ -580,53 +784,71 @@ def create_share_token(payload: ShareTokenCreate, db: Session = Depends(get_db))
 
 
 @app.post("/api/shares/{share_id}/revoke", response_model=ShareTokenOut)
-def revoke_share_token(share_id: int, db: Session = Depends(get_db)):
+def revoke_share_token(
+    share_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     share = db.query(ShareToken).filter(ShareToken.id == share_id).first()
     if not share:
-        raise HTTPException(status_code=404, detail="共有トークンが見つかりません。")
+        raise HTTPException(status_code=404, detail="共有リンクが見つかりません。")
+    if share.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="他のユーザーの共有リンクは操作できません。")
     share.is_revoked = True
     db.commit()
     db.refresh(share)
     return share
 
 
+@app.get("/api/safe-index", response_model=List[CertifiedOrganizationOut])
+def list_safe_index_organizations(
+    mode: str = Query(default="school", pattern="^(school|workplace)$"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _ = current_user
+    seed_certified_organizations_if_empty(db)
+    return (
+        db.query(CertifiedOrganization)
+        .filter(CertifiedOrganization.domain_mode == mode)
+        .order_by(CertifiedOrganization.avg_initial_response_hours.asc())
+        .all()
+    )
+
+
+# ==============================================================================
+# TOKEN-GATED READ-ONLY PUBLIC SHARE VIEW ENDPOINTS
+# ==============================================================================
+@app.get("/api/share/{token}", response_model=SharedBundleOut)
 @app.get("/api/public/share/{token}", response_model=SharedBundleOut)
 def get_shared_verification_bundle(token: str, db: Session = Depends(get_db)):
-    share = db.query(ShareToken).filter(ShareToken.token == token).first()
-    if not share:
-        raise HTTPException(status_code=404, detail="無効または存在しない検証トークンです。")
-    if share.is_revoked:
-        raise HTTPException(status_code=403, detail="この限定共有トークンは発行者により失効されています。")
-
-    now = datetime.now(JST)
-    try:
-        exp_dt = datetime.fromisoformat(share.expires_at_iso)
-        if exp_dt.tzinfo is None:
-            exp_dt = exp_dt.replace(tzinfo=JST)
-        if now > exp_dt:
-            raise HTTPException(status_code=403, detail="この限定共有トークンは有効期限が切れています。")
-    except ValueError:
-        pass
-
+    share = _validate_active_share_token(db, token)
     share.access_count += 1
     db.commit()
     db.refresh(share)
 
+    owner_id = share.user_id
     mode = share.domain_mode
     evidence_records = (
         db.query(EvidenceRecord)
-        .filter(EvidenceRecord.domain_mode == mode)
+        .filter(
+            EvidenceRecord.user_id == owner_id,
+            EvidenceRecord.domain_mode == mode,
+        )
         .order_by(EvidenceRecord.sequence_no.asc())
         .all()
     )
     org_reports = (
         db.query(OrganizationReport)
-        .filter(OrganizationReport.domain_mode == mode)
+        .filter(
+            OrganizationReport.user_id == owner_id,
+            OrganizationReport.domain_mode == mode,
+        )
         .order_by(OrganizationReport.reported_at_iso.asc())
         .all()
     )
-    chain_check = _verify_chain_internal(db, mode)
-    risk_summary = _compute_risk_summary_internal(db, mode)
+    chain_check = _verify_chain_for_user(db, owner_id, mode)
+    risk_summary = _compute_risk_for_user(db, owner_id, mode)
 
     return SharedBundleOut(
         share_info=share,
@@ -637,16 +859,31 @@ def get_shared_verification_bundle(token: str, db: Session = Depends(get_db)):
     )
 
 
-@app.get("/api/safe-index", response_model=List[CertifiedOrganizationOut])
-def list_safe_index_organizations(
-    mode: str = Query(default="school", pattern="^(school|workplace)$"),
-    db: Session = Depends(get_db),
-):
-    return (
-        db.query(CertifiedOrganization)
-        .filter(CertifiedOrganization.domain_mode == mode)
-        .order_by(CertifiedOrganization.avg_initial_response_hours.asc())
-        .all()
+@app.get("/api/share/{token}/files/{stored_name}")
+def get_shared_evidence_file(token: str, stored_name: str, db: Session = Depends(get_db)):
+    share = _validate_active_share_token(db, token)
+    rec = (
+        db.query(EvidenceRecord)
+        .filter(
+            EvidenceRecord.user_id == share.user_id,
+            EvidenceRecord.domain_mode == share.domain_mode,
+            EvidenceRecord.attachment_stored_name == stored_name,
+        )
+        .first()
+    )
+    if not rec:
+        raise HTTPException(status_code=404, detail="共有対象のファイルが見つかりません。")
+
+    fpath = security.resolve_safe_storage_file(stored_name)
+    ext = fpath.suffix.lower()
+    media_type = security.ALLOWED_EXTENSIONS.get(ext, "application/octet-stream")
+    return FileResponse(
+        path=fpath,
+        media_type=media_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
     )
 
 

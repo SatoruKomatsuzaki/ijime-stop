@@ -190,6 +190,7 @@ def resolve_safe_storage_file(stored_name: str) -> Path:
 
 def compute_evidence_hash(
     *,
+    user_id: int,
     prev_hash: str,
     recorded_at_iso: str,
     domain_mode: str,
@@ -203,9 +204,10 @@ def compute_evidence_hash(
     source_type: str,
     file_sha256: Optional[str],
 ) -> str:
-    """Compute deterministic SHA-256 hash chain digest for an EvidenceRecord."""
+    """Compute deterministic per-user SHA-256 hash chain digest for an EvidenceRecord."""
     canonical = json.dumps(
         {
+            "user_id": user_id,
             "prev_hash": prev_hash,
             "recorded_at_iso": recorded_at_iso,
             "domain_mode": domain_mode,

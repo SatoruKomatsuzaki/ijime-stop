@@ -3,8 +3,31 @@ import { DomainMode } from "./domainConfig";
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8001";
 
+const TOKEN_STORAGE_KEY = "iijime_access_token";
+
+export interface AuthUser {
+  id: number;
+  email: string;
+  name: string;
+  picture: string | null;
+  created_at: string;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  user: AuthUser;
+}
+
+export interface AuthConfig {
+  google_client_id_configured: boolean;
+  dev_login_enabled: boolean;
+  environment: string;
+}
+
 export interface EvidenceRecord {
   id: number;
+  user_id: number;
   sequence_no: number;
   domain_mode: DomainMode;
   source_type: "vault_log" | "sentry_manual" | "sentry_decibel";
@@ -52,6 +75,7 @@ export interface ChainVerification {
 
 export interface OrganizationReport {
   id: number;
+  user_id: number;
   domain_mode: DomainMode;
   reported_at_iso: string;
   reported_to: string;
@@ -83,6 +107,7 @@ export interface StatutoryRiskSummary {
 
 export interface ShareToken {
   id: number;
+  user_id: number;
   token: string;
   domain_mode: DomainMode;
   recipient_label: string;
@@ -126,6 +151,47 @@ export interface AIStructuredDraft {
   engine_used: "gemini" | "rule_based";
 }
 
+// =====================================================================
+// JWT Storage & Authenticated Fetch Helpers
+// =====================================================================
+export function getStoredToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+export function setStoredToken(token: string): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+}
+
+export function clearStoredToken(): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+}
+
+function notifyUnauthorized(): void {
+  clearStoredToken();
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("iijime-unauthorized"));
+  }
+}
+
+async function authFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const token = getStoredToken();
+  const headers = new Headers(init.headers || {});
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  const res = await fetch(url, {
+    ...init,
+    headers,
+  });
+  if (res.status === 401) {
+    notifyUnauthorized();
+  }
+  return res;
+}
+
 async function handleJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
     let errText = `API Error (${res.status})`;
@@ -142,10 +208,65 @@ async function handleJson<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export function getEvidenceFileUrl(storedName: string): string {
-  return `${API_BASE_URL}/api/files/${encodeURIComponent(storedName)}`;
+// =====================================================================
+// Authentication APIs
+// =====================================================================
+export async function fetchAuthConfig(): Promise<AuthConfig> {
+  const res = await fetch(`${API_BASE_URL}/api/auth/config`, { cache: "no-store" });
+  return handleJson(res);
 }
 
+export async function loginWithGoogleCredential(credential: string): Promise<AuthTokenResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/auth/google`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ credential }),
+  });
+  const data = await handleJson<AuthTokenResponse>(res);
+  setStoredToken(data.access_token);
+  return data;
+}
+
+export async function loginWithDevAccount(): Promise<AuthTokenResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/auth/dev-login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  const data = await handleJson<AuthTokenResponse>(res);
+  setStoredToken(data.access_token);
+  return data;
+}
+
+export async function fetchCurrentUser(): Promise<AuthUser> {
+  const res = await authFetch(`${API_BASE_URL}/api/auth/me`, { cache: "no-store" });
+  return handleJson(res);
+}
+
+// =====================================================================
+// Protected Attachment Blob Loader & Public Share File URL
+// =====================================================================
+export async function fetchProtectedFileBlobUrl(storedName: string): Promise<string> {
+  const res = await authFetch(
+    `${API_BASE_URL}/api/files/${encodeURIComponent(storedName)}`,
+    { cache: "no-store" }
+  );
+  if (!res.ok) {
+    throw new Error("ファイルを読み込めませんでした。");
+  }
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
+export function getSharedEvidenceFileUrl(shareToken: string, storedName: string): string {
+  return `${API_BASE_URL}/api/share/${encodeURIComponent(shareToken)}/files/${encodeURIComponent(
+    storedName
+  )}`;
+}
+
+// =====================================================================
+// Protected Domain APIs (Auto-inject Authorization: Bearer <token>)
+// =====================================================================
 export async function seedDemoData(): Promise<{
   message: string;
   seeded: boolean;
@@ -153,36 +274,43 @@ export async function seedDemoData(): Promise<{
   workplace_evidence_count: number;
   demo_share_token: string;
 }> {
-  const res = await fetch(`${API_BASE_URL}/api/demo/seed`, {
+  const res = await authFetch(`${API_BASE_URL}/api/demo/seed`, {
     method: "POST",
   });
   return handleJson(res);
 }
 
 export async function fetchEvidence(mode: DomainMode): Promise<EvidenceRecord[]> {
-  const res = await fetch(`${API_BASE_URL}/api/evidence?mode=${mode}`, {
+  const res = await authFetch(`${API_BASE_URL}/api/evidence?mode=${mode}`, {
     cache: "no-store",
   });
   return handleJson(res);
 }
 
 export async function createEvidence(formData: FormData): Promise<EvidenceRecord> {
-  const res = await fetch(`${API_BASE_URL}/api/evidence`, {
+  const res = await authFetch(`${API_BASE_URL}/api/evidence`, {
     method: "POST",
     body: formData,
   });
   return handleJson(res);
 }
 
+export async function deleteEvidence(recordId: number): Promise<{ deleted: boolean; id: number }> {
+  const res = await authFetch(`${API_BASE_URL}/api/evidence/${recordId}`, {
+    method: "DELETE",
+  });
+  return handleJson(res);
+}
+
 export async function verifyEvidenceChain(mode: DomainMode): Promise<ChainVerification> {
-  const res = await fetch(`${API_BASE_URL}/api/evidence/verify-chain?mode=${mode}`, {
+  const res = await authFetch(`${API_BASE_URL}/api/evidence/verify-chain?mode=${mode}`, {
     cache: "no-store",
   });
   return handleJson(res);
 }
 
 export async function fetchOrgReports(mode: DomainMode): Promise<OrganizationReport[]> {
-  const res = await fetch(`${API_BASE_URL}/api/org-reports?mode=${mode}`, {
+  const res = await authFetch(`${API_BASE_URL}/api/org-reports?mode=${mode}`, {
     cache: "no-store",
   });
   return handleJson(res);
@@ -197,7 +325,7 @@ export async function createOrgReport(payload: {
   response_status: string;
   response_note: string;
 }): Promise<OrganizationReport> {
-  const res = await fetch(`${API_BASE_URL}/api/org-reports`, {
+  const res = await authFetch(`${API_BASE_URL}/api/org-reports`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -209,7 +337,7 @@ export async function updateOrgReportStatus(
   reportId: number,
   payload: { response_status: string; response_note: string }
 ): Promise<OrganizationReport> {
-  const res = await fetch(`${API_BASE_URL}/api/org-reports/${reportId}`, {
+  const res = await authFetch(`${API_BASE_URL}/api/org-reports/${reportId}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -218,14 +346,14 @@ export async function updateOrgReportStatus(
 }
 
 export async function fetchRiskSummary(mode: DomainMode): Promise<StatutoryRiskSummary> {
-  const res = await fetch(`${API_BASE_URL}/api/analytics/risk?mode=${mode}`, {
+  const res = await authFetch(`${API_BASE_URL}/api/analytics/risk?mode=${mode}`, {
     cache: "no-store",
   });
   return handleJson(res);
 }
 
 export async function fetchShareTokens(mode: DomainMode): Promise<ShareToken[]> {
-  const res = await fetch(`${API_BASE_URL}/api/shares?mode=${mode}`, {
+  const res = await authFetch(`${API_BASE_URL}/api/shares?mode=${mode}`, {
     cache: "no-store",
   });
   return handleJson(res);
@@ -237,7 +365,7 @@ export async function createShareToken(payload: {
   purpose: string;
   expires_hours: number;
 }): Promise<ShareToken> {
-  const res = await fetch(`${API_BASE_URL}/api/shares`, {
+  const res = await authFetch(`${API_BASE_URL}/api/shares`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -246,21 +374,21 @@ export async function createShareToken(payload: {
 }
 
 export async function revokeShareToken(shareId: number): Promise<ShareToken> {
-  const res = await fetch(`${API_BASE_URL}/api/shares/${shareId}/revoke`, {
+  const res = await authFetch(`${API_BASE_URL}/api/shares/${shareId}/revoke`, {
     method: "POST",
   });
   return handleJson(res);
 }
 
 export async function fetchPublicShareBundle(token: string): Promise<SharedBundle> {
-  const res = await fetch(`${API_BASE_URL}/api/public/share/${encodeURIComponent(token)}`, {
+  const res = await fetch(`${API_BASE_URL}/api/share/${encodeURIComponent(token)}`, {
     cache: "no-store",
   });
   return handleJson(res);
 }
 
 export async function fetchSafeIndex(mode: DomainMode): Promise<CertifiedOrganization[]> {
-  const res = await fetch(`${API_BASE_URL}/api/safe-index?mode=${mode}`, {
+  const res = await authFetch(`${API_BASE_URL}/api/safe-index?mode=${mode}`, {
     cache: "no-store",
   });
   return handleJson(res);
@@ -271,7 +399,7 @@ export async function structureMemoWithAI(payload: {
   domain_mode: DomainMode;
   client_now_iso?: string;
 }): Promise<AIStructuredDraft> {
-  const res = await fetch(`${API_BASE_URL}/api/ai/structure`, {
+  const res = await authFetch(`${API_BASE_URL}/api/ai/structure`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
