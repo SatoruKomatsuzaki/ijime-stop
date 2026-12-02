@@ -71,8 +71,8 @@ async def lifespan(app: FastAPI):
 _HIDE_DOCS = is_production()
 
 app = FastAPI(
-    title="ijime (ijime Stop / SafeNote Sentry) API",
-    description="Google OAuth + JWT認証によるユーザー別完全分離型・改ざん防止証拠保全API",
+    title="momy & API",
+    description="Google OAuth + JWT認証によるユーザー別完全分離型・あんしん記録保全API",
     version="2.0.0",
     lifespan=lifespan,
     docs_url=None if _HIDE_DOCS else "/docs",
@@ -329,7 +329,7 @@ def _validate_active_share_token(db: Session, token: str) -> ShareToken:
 def health_check():
     return {
         "status": "ok",
-        "service": "ijime SafeNote Sentry API",
+        "service": "momy & API",
         "port": 8001,
         "environment": get_environment(),
     }
@@ -369,7 +369,7 @@ def dev_login(
             detail="本番環境または GOOGLE_CLIENT_ID 設定済環境ではローカル開発ログインは無効化されています。",
         )
 
-    clean_email = payload.email.strip().lower() or "demo@ijime.local"
+    clean_email = payload.email.strip().lower() or "demo@momy-and.local"
     clean_name = payload.name.strip() or "ローカル確認用アカウント"
     user, created = get_or_create_user(
         db,
@@ -380,7 +380,7 @@ def dev_login(
     )
 
     # Seed sample data only on initial creation of the default local walkthrough user
-    if created and clean_email in ("demo@ijime.local", "demo@iijime.local"):
+    if created and clean_email in ("demo@momy-and.local", "demo@ijime.local", "demo@iijime.local"):
         seed_demo_data_for_user(db, user.id)
 
     token = create_access_token(user_id=user.id, email=user.email)

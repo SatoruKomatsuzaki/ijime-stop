@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "ijime (ijime Stop) | あんしん記録・サポートノート",
+  title: "momy &｜安心のきろくノート",
   description:
-    "いじめ・ハラスメントに悩む本人や家族が、スマホやPCを開いて安心して記録でき、学校・教育委員会・専門機関へ渡せる客観レポートをつくれるサポートノート。",
+    "momy & — 日々の出来事や気持ちをそっと安心して記録でき、必要なときに相談機関へ渡せる公式レポートに整えるきろくノート。",
   robots: {
     index: false,
     follow: false,

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Deploy ijime (ijime Stop / SafeNote Sentry) Backend & Frontend to Google Cloud Run
+# Deploy momy & Backend & Frontend to Google Cloud Run
 # Usage:
 #   GOOGLE_CLIENT_ID="xxx.apps.googleusercontent.com" JWT_SECRET_KEY="secret" \
 #   ./deploy_gcp.sh [PROJECT_ID] [REGION] [OPTIONAL_GCS_BUCKET]
@@ -21,7 +21,7 @@ BACKEND_SERVICE="iijime-backend"
 FRONTEND_SERVICE="iijime-frontend"
 
 echo "====================================================="
-echo " ijime (ijime Stop / SafeNote Sentry) - GCP Cloud Run Deployment"
+echo " momy & - GCP Cloud Run Deployment"
 echo " Project     : ${PROJECT_ID}"
 echo " Region      : ${REGION}"
 echo " Environment : ${ENVIRONMENT}"

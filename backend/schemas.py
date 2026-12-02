@@ -17,7 +17,7 @@ class GoogleLoginRequest(BaseModel):
 
 
 class DevLoginRequest(BaseModel):
-    email: str = Field(default="demo@ijime.local", max_length=255)
+    email: str = Field(default="demo@momy-and.local", max_length=255)
     name: str = Field(default="ローカル確認用アカウント", max_length=200)
 
 
