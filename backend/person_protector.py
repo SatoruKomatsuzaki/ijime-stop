@@ -10,7 +10,7 @@ JST = timezone(timedelta(hours=9))
 
 VALID_PERSON_ROLES = ("target", "friend", "teacher", "other")
 
-# Words followed by さん/ちゃん/先生 etc. that are generic nouns/pronouns, NOT personal names
+# Generic nouns / pronouns / polite expressions that end with honorific-like characters
 _NON_NAME_STEMS = {
     "お母",
     "お父",
@@ -39,6 +39,7 @@ _NON_NAME_STEMS = {
     "保健室",
     "担当者",
     "担当",
+    "保護者",
     "お巡り",
     "警察",
     "弁護士",
@@ -50,6 +51,7 @@ _NON_NAME_STEMS = {
     "上司",
     "課長",
     "部長",
+    "係長",
     "社長",
     "相手",
     "誰",
@@ -61,19 +63,110 @@ _NON_NAME_STEMS = {
     "ごちそう",
     "お疲れ",
     "おつかれ",
+    "ご苦労",
+    "ごくろう",
+    "お互い",
+    "おたがい",
+    "神",
+    "王",
+    "お姫",
+    "お客",
+    "奥",
+    "旦那",
 }
 
-_TEACHER_SUFFIXES = ("先生", "教諭", "教頭", "校長", "副校長", "主任", "課長", "部長", "係長", "上司")
-_PEER_SUFFIXES = ("くん", "君", "ちゃん", "さん", "先輩", "氏")
-
-# Matches Kanji / Katakana personal names with Japanese honorifics without absorbing preceding Hiragana particles
-_KANJI_OR_KATA_NAME_RE = re.compile(
-    r"([一-龠々ヶ]{1,5}|[ァ-ヶー]{2,8})(くん|君|ちゃん|さん|先生|教諭|教頭|校長|副校長|主任|課長|部長|係長|先輩|氏)"
+# Temporal, location, and relational words that may immediately precede a name without a comma (e.g. "今日藤井フミヤ君が")
+_LEADING_CONTEXT_PREFIXES = (
+    "一昨日",
+    "おととい",
+    "昨日",
+    "きのう",
+    "今日",
+    "きょう",
+    "今朝",
+    "今週",
+    "先週",
+    "先月",
+    "今月",
+    "毎日",
+    "さっき",
+    "放課後",
+    "昼休み",
+    "中休み",
+    "業間休み",
+    "休み時間",
+    "朝自習",
+    "帰りの会",
+    "朝の会",
+    "授業中",
+    "給食中",
+    "登校時",
+    "下校時",
+    "体育館",
+    "保健室",
+    "下駄箱",
+    "昇降口",
+    "会議室",
+    "執務室",
+    "休憩室",
+    "給湯室",
+    "同級生",
+    "クラスメイト",
+    "教室",
+    "廊下",
+    "校庭",
+    "職場",
+    "学校",
+    "友達",
+    "友人",
+    "同僚",
+    "上司",
+    "先輩",
+    "後輩",
+    "担任",
 )
 
-# Matches Hiragana given names preceded by clear boundary/particle + くん/ちゃん
+_UNIT_PREFIXES = ("組", "年", "課", "部", "室", "班")
+
+_TEACHER_SUFFIXES = (
+    "先生",
+    "教諭",
+    "担任",
+    "教頭",
+    "校長",
+    "副校長",
+    "主任",
+    "課長",
+    "部長",
+    "係長",
+    "社長",
+    "上司",
+)
+_PEER_SUFFIXES = ("くん", "君", "ちゃん", "さん", "様", "さま", "氏", "先輩")
+_ALL_HONORIFIC_SUFFIXES = (*_PEER_SUFFIXES, *_TEACHER_SUFFIXES)
+
+_SUFFIX_GROUP = "|".join(sorted(_ALL_HONORIFIC_SUFFIXES, key=len, reverse=True))
+
+# Supports:
+# - Kanji + Katakana mixed full names (e.g., 藤井フミヤ君, 佐藤タロウくん, 滝沢カレンさん)
+# - Katakana + Kanji mixed full names (e.g., トリンドル玲奈さん)
+# - Pure Kanji surnames / full names (e.g., 田中くん, 山田太郎君, 高橋先生, 鈴木担任, 佐藤氏)
+# - Pure Katakana names (e.g., マイケル君, ケンタくん)
+# - Kanji surname + short Hiragana given name before explicit honorific (e.g., 山田はなちゃん, 佐藤さくらさん)
+_MIXED_FULLNAME_RE = re.compile(
+    rf"("
+    rf"[一-龠々ヶ]{{1,5}}[\s　]*[ァ-ヶー]{{1,8}}"
+    rf"|[ァ-ヶー]{{2,8}}[\s　]*[一-龠々ヶ]{{1,5}}"
+    rf"|[一-龠々ヶ]{{1,5}}[\s　]+[一-龠々ヶ]{{1,5}}"
+    rf"|[一-龠々ヶ]{{1,8}}"
+    rf"|[ァ-ヶー]{{2,10}}"
+    rf"|[一-龠々ヶ]{{1,4}}[ぁ-ん]{{2,4}}"
+    rf")({_SUFFIX_GROUP})"
+)
+
+# Pure Hiragana childhood nickname preceded by clear boundary/particle + くん/ちゃん/君/先生
 _HIRAGANA_NAME_RE = re.compile(
-    r"(?:^|[、。！？\s「『（(はがをにとでのもや])([ぁ-ん]{2,4})(くん|ちゃん)"
+    r"(?:^|[、。！？\s「『（(はがをにとでのもや])([ぁ-ん]{2,5})(くん|君|ちゃん|先生)"
 )
 
 _FRIEND_CONTEXT_WORDS = (
@@ -91,23 +184,56 @@ _FRIEND_CONTEXT_WORDS = (
 )
 
 
-def _strip_leading_unit_kanji(stem: str) -> str:
-    """Strip accidental class/department unit prefixes like '組田中' -> '田中'."""
-    for prefix in ("組", "年", "課", "部", "室", "班"):
-        if stem.startswith(prefix) and len(stem) >= 2:
-            return stem[len(prefix) :]
-    return stem
+def _clean_extracted_stem(raw_stem: str) -> str:
+    """
+    Strip leading temporal/location/unit words (e.g. '今日藤井フミヤ' -> '藤井フミヤ', '2組田中' -> '田中')
+    and normalize internal whitespace.
+    """
+    stem = raw_stem.strip()
+    changed = True
+    while changed and stem:
+        changed = False
+        for pref in _LEADING_CONTEXT_PREFIXES:
+            if stem.startswith(pref) and len(stem) > len(pref):
+                stem = stem[len(pref) :].lstrip()
+                changed = True
+                break
+        for upref in _UNIT_PREFIXES:
+            if stem.startswith(upref) and len(stem) > len(upref):
+                stem = stem[len(upref) :].lstrip()
+                changed = True
+                break
+
+    # If Kanji+Hiragana pattern accidentally captured a particle like '今日田中はな' or 'トイレでさちこ',
+    # strip up to particle 'は/が/を/に/と/で/の/も/から' when Kanji precedes Hiragana particle + name
+    m_part = re.match(r"^[一-龠々ヶァ-ヶー]{1,6}[はがをにとでのもや]([一-龠々ヶァ-ヶー].+)$", stem)
+    if m_part:
+        stem = m_part.group(1).strip()
+
+    return re.sub(r"[\s　]+", "", stem)
 
 
-def _infer_role_from_context(
-    full_text: str, stem: str, suffix: str
-) -> str:
+def _is_valid_person_stem(stem: str) -> bool:
+    if not stem or stem in _NON_NAME_STEMS:
+        return False
+    if stem in _LEADING_CONTEXT_PREFIXES:
+        return False
+    # Skip already-pseudonymized labels like 児童A / 担任T / 友人C
+    if re.match(r"^(児童|生徒|友人|担任|先生|社員|同僚|上司|関係者)[A-ZＡ-Ｚ0-9]*$", stem):
+        return False
+    # Reject verb-like stems accidentally ending before 様/さん (e.g. お疲れ, 見た, した)
+    if re.search(r"(した|して|され|られ|いた|いて|った|って|ない|ます|です)$", stem):
+        return False
+    return True
+
+
+def _infer_role_from_context(full_text: str, stem: str, suffix: str) -> str:
     if suffix in _TEACHER_SUFFIXES:
         return "teacher"
 
     mention = f"{stem}{suffix}"
     for sentence in re.split(r"[。！？\n]+", full_text):
-        if mention in sentence:
+        if stem in sentence or mention in sentence:
             if any(fw in sentence for fw in _FRIEND_CONTEXT_WORDS):
                 return "friend"
             break
@@ -120,10 +246,6 @@ def generate_next_alias_label(
     role: str,
     domain_mode: str = "school",
 ) -> str:
-    """
-    Generate a clean, non-colliding alias label such as 児童A, 児童B, 友人C, 担任D
-    (or 社員A, 同僚B, 上司C in workplace mode).
-    """
     if domain_mode == "workplace":
         prefix_map = {
             "target": "社員",
@@ -140,20 +262,17 @@ def generate_next_alias_label(
         }
     prefix = prefix_map.get(role, "児童")
 
-    # Collect already-used trailing letters (A..Z) so every person gets a distinct letter
     used_letters: set[str] = set()
     for lbl in existing_labels:
         m = re.search(r"([A-Z])$", lbl)
         if m:
             used_letters.add(m.group(1))
 
-    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    for ch in alphabet:
+    for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
         candidate = f"{prefix}{ch}"
         if ch not in used_letters and candidate not in existing_labels:
             return candidate
 
-    # Fallback if >26 persons registered
     for n in range(1, 500):
         candidate = f"{prefix}{n}"
         if candidate not in existing_labels:
@@ -166,13 +285,11 @@ def extract_candidate_mentions(
     gemini_candidates: Optional[List[dict]] = None,
 ) -> List[dict]:
     """
-    Extract person mentions from `text` combining optional Gemini candidates with
-    deterministic Japanese honorific regex rules.
-    Returns list of {"canonical_real_name": str, "surface_forms": list[str], "role": str}.
+    Extract person mentions from `text` supporting Kanji+Katakana+Hiragana full names
+    and Japanese honorifics (`くん`, `君`, `ちゃん`, `さん`, `様`, `氏`, `先生`, `担任`, etc.).
     """
     found: Dict[str, dict] = {}
 
-    # 1. Incorporate Gemini-extracted person candidates if present
     if gemini_candidates:
         for item in gemini_candidates:
             raw = str(item.get("real_name") or "").strip()
@@ -181,20 +298,23 @@ def extract_candidate_mentions(
                 role = "target"
             if not raw:
                 continue
-            # Normalize canonical key
-            m_s = _KANJI_OR_KATA_NAME_RE.fullmatch(raw)
+
+            m_s = _MIXED_FULLNAME_RE.fullmatch(raw)
             if m_s:
-                stem = _strip_leading_unit_kanji(m_s.group(1))
+                stem = _clean_extracted_stem(m_s.group(1))
                 suf = m_s.group(2)
-                if stem in _NON_NAME_STEMS:
+                if not _is_valid_person_stem(stem):
                     continue
                 canonical = f"{stem}{suf}" if suf in _TEACHER_SUFFIXES else stem
-                surfaces = [raw, stem] if suf not in _TEACHER_SUFFIXES else [raw]
+                surfaces = [raw, f"{stem}{suf}"]
+                if suf not in _TEACHER_SUFFIXES and len(stem) >= 2:
+                    surfaces.append(stem)
             else:
-                if raw in _NON_NAME_STEMS:
+                stem = _clean_extracted_stem(raw)
+                if not _is_valid_person_stem(stem):
                     continue
-                canonical = raw
-                surfaces = [raw]
+                canonical = stem
+                surfaces = [raw, stem]
 
             if canonical not in found:
                 found[canonical] = {
@@ -203,41 +323,50 @@ def extract_candidate_mentions(
                     "role": role,
                 }
 
-    # 2. Deterministic Kanji / Katakana honorific extraction
-    for m in _KANJI_OR_KATA_NAME_RE.finditer(text):
-        stem = _strip_leading_unit_kanji(m.group(1))
+    # Deterministic Mixed-Script / Kanji / Katakana Honorific Scanner
+    for m in _MIXED_FULLNAME_RE.finditer(text):
+        raw_stem = m.group(1)
         suf = m.group(2)
-        if not stem or stem in _NON_NAME_STEMS:
-            continue
-        # Skip already-pseudonymized tokens like 児童Aさん / 担任A先生
-        if re.match(r"^(児童|生徒|友人|担任|先生|社員|同僚|上司|関係者)[A-Z0-9]*$", stem):
+        stem = _clean_extracted_stem(raw_stem)
+        if not _is_valid_person_stem(stem):
             continue
 
-        surface = f"{stem}{suf}"
+        surface_compact = f"{stem}{suf}"
+        surface_spaced = f"{raw_stem.strip()}{suf}"
         canonical = f"{stem}{suf}" if suf in _TEACHER_SUFFIXES else stem
         inferred_role = _infer_role_from_context(text, stem, suf)
 
+        surfaces = [surface_compact]
+        if surface_spaced != surface_compact and stem in surface_spaced:
+            # Avoid adding '今日藤井フミヤ君' as a surface; only add spaced variant of the clean name itself
+            m_sp = re.search(
+                rf"{re.escape(stem[:1])}[\s　一-龠々ヶァ-ヶーぁ-ん]*{re.escape(suf)}",
+                surface_spaced,
+            )
+            if m_sp:
+                surfaces.append(m_sp.group(0))
+        if suf not in _TEACHER_SUFFIXES and len(stem) >= 2:
+            surfaces.append(stem)
+
         if canonical not in found:
-            surfaces = [surface]
-            if suf not in _TEACHER_SUFFIXES and len(stem) >= 2:
-                surfaces.append(stem)
             found[canonical] = {
                 "canonical_real_name": canonical,
-                "surface_forms": surfaces,
+                "surface_forms": list(dict.fromkeys(surfaces)),
                 "role": inferred_role,
             }
         else:
-            if surface not in found[canonical]["surface_forms"]:
-                found[canonical]["surface_forms"].insert(0, surface)
+            for sf in surfaces:
+                if sf not in found[canonical]["surface_forms"]:
+                    found[canonical]["surface_forms"].insert(0, sf)
 
-    # 3. Deterministic Hiragana nickname + くん/ちゃん extraction
+    # Deterministic Hiragana Nickname Scanner
     for m in _HIRAGANA_NAME_RE.finditer(text):
-        stem = m.group(1)
+        stem = _clean_extracted_stem(m.group(1))
         suf = m.group(2)
-        if stem in _NON_NAME_STEMS:
+        if not _is_valid_person_stem(stem):
             continue
         surface = f"{stem}{suf}"
-        canonical = stem
+        canonical = f"{stem}{suf}" if suf in _TEACHER_SUFFIXES else stem
         inferred_role = _infer_role_from_context(text, stem, suf)
         if canonical not in found:
             found[canonical] = {
@@ -261,13 +390,11 @@ def resolve_and_pseudonymize_for_user(
     subjective_note: str,
     involved_parties: str,
     gemini_person_candidates: Optional[List[dict]] = None,
+    person_overrides: Optional[List[dict]] = None,
 ) -> Tuple[str, str, str, List[PersonAlias]]:
     """
-    1. Load all existing PersonAlias mappings strictly for `user_id`.
-    2. Extract candidate names from `raw_input_text` (+ `objective_fact` / `subjective_note`).
-    3. Reuse existing `alias_label` when `real_name` matches, or create & persist a new PersonAlias.
-    4. Replace all occurrences of real names (both with honorifics like 田中くん and bare stems)
-       across `objective_fact`, `subjective_note`, and `involved_parties` with safe `alias_label`s!
+    Resolve and pseudonymize person names strictly within `user_id`'s private alias map,
+    respecting any real-time `person_overrides` (`protect=False` to leave untouched, or custom role/label).
     """
     existing_aliases: List[PersonAlias] = (
         db.query(PersonAlias)
@@ -278,6 +405,18 @@ def resolve_and_pseudonymize_for_user(
     by_real: Dict[str, PersonAlias] = {p.real_name: p for p in existing_aliases}
     used_labels: set[str] = {p.alias_label for p in existing_aliases}
 
+    # Build override lookup keyed by cleaned real_name
+    override_map: Dict[str, dict] = {}
+    skip_names: set[str] = set()
+    if person_overrides:
+        for ov in person_overrides:
+            rn = _clean_extracted_stem(str(ov.get("real_name") or ""))
+            if not rn:
+                continue
+            override_map[rn] = ov
+            if ov.get("protect") is False:
+                skip_names.add(rn)
+
     combined_scan = f"{raw_input_text}\n{objective_fact}\n{subjective_note}"
     candidates = extract_candidate_mentions(combined_scan, gemini_person_candidates)
 
@@ -285,36 +424,60 @@ def resolve_and_pseudonymize_for_user(
     replacement_pairs: List[Tuple[str, str]] = []
     now_iso = datetime.now(JST).replace(microsecond=0).isoformat()
 
-    # First, also match any pre-registered PersonAlias whose real_name appears directly in text
+    # Apply pre-registered aliases unless explicitly opted out via skip_names
     for pa in existing_aliases:
         rn = pa.real_name
-        if not rn:
+        if not rn or rn in skip_names:
             continue
+        ov = override_map.get(rn)
+        if ov:
+            if ov.get("role") in VALID_PERSON_ROLES:
+                pa.role = ov["role"]
+            if ov.get("alias_label", "").strip():
+                pa.alias_label = ov["alias_label"].strip()
+                used_labels.add(pa.alias_label)
+
         matched_in_text = rn in combined_scan
-        for suf in (*_PEER_SUFFIXES, *_TEACHER_SUFFIXES):
+        for suf in _ALL_HONORIFIC_SUFFIXES:
             if f"{rn}{suf}" in combined_scan:
                 matched_in_text = True
                 replacement_pairs.append((f"{rn}{suf}", pa.alias_label))
+        if f"@{pa.alias_label}" in combined_scan or f"＠{pa.alias_label}" in combined_scan:
+            matched_in_text = True
+            replacement_pairs.append((f"@{pa.alias_label}", pa.alias_label))
+            replacement_pairs.append((f"＠{pa.alias_label}", pa.alias_label))
+        elif pa.alias_label in combined_scan:
+            matched_in_text = True
         if matched_in_text:
             replacement_pairs.append((rn, pa.alias_label))
             if pa not in detected_models:
                 detected_models.append(pa)
 
-    # Second, resolve extracted candidates (reusing existing or creating new PersonAlias)
+    # Resolve newly extracted candidates
     for cand in candidates:
         canonical = cand["canonical_real_name"]
-        role = cand["role"]
+        if canonical in skip_names:
+            continue
 
-        # Check exact match or stem match in user's existing aliases
+        ov = override_map.get(canonical)
+        role = (
+            ov["role"]
+            if (ov and ov.get("role") in VALID_PERSON_ROLES)
+            else cand["role"]
+        )
+        custom_lbl = (ov.get("alias_label") or "").strip() if ov else ""
+
         pa = by_real.get(canonical)
         if pa is None:
-            for suf in (*_PEER_SUFFIXES, *_TEACHER_SUFFIXES):
+            for suf in _ALL_HONORIFIC_SUFFIXES:
                 if f"{canonical}{suf}" in by_real:
                     pa = by_real[f"{canonical}{suf}"]
                     break
 
         if pa is None:
-            new_label = generate_next_alias_label(used_labels, role, domain_mode)
+            new_label = custom_lbl or generate_next_alias_label(
+                used_labels, role, domain_mode
+            )
             used_labels.add(new_label)
             pa = PersonAlias(
                 user_id=user_id,
@@ -326,6 +489,12 @@ def resolve_and_pseudonymize_for_user(
             db.add(pa)
             db.flush()
             by_real[canonical] = pa
+        else:
+            if ov:
+                pa.role = role
+                if custom_lbl:
+                    pa.alias_label = custom_lbl
+                    used_labels.add(custom_lbl)
 
         if pa not in detected_models:
             detected_models.append(pa)
@@ -340,7 +509,6 @@ def resolve_and_pseudonymize_for_user(
     for dm in detected_models:
         db.refresh(dm)
 
-    # Sort replacement patterns longest-first so "田中くん" is replaced as a whole before "田中"
     unique_pairs: Dict[str, str] = {}
     for src_str, target_lbl in replacement_pairs:
         if src_str and src_str != target_lbl and src_str not in unique_pairs:
@@ -353,8 +521,7 @@ def resolve_and_pseudonymize_for_user(
         for s_key in sorted_srcs:
             lbl = unique_pairs[s_key]
             out = out.replace(s_key, lbl)
-            # Clean accidental double honorifics if Gemini already partially suffixed
-            for suf in ("くん", "君", "ちゃん", "さん"):
+            for suf in _PEER_SUFFIXES:
                 out = out.replace(f"{lbl}{suf}", lbl)
         return out
 
@@ -377,10 +544,6 @@ def mask_known_aliases_in_manual_entry(
     subjective_note: str,
     involved_parties: str,
 ) -> Tuple[str, str, str]:
-    """
-    Protect any real_name already registered in `user_id`'s `person_aliases`
-    even when saving via the manual form.
-    """
     aliases: List[PersonAlias] = (
         db.query(PersonAlias).filter(PersonAlias.user_id == user_id).all()
     )
@@ -391,7 +554,7 @@ def mask_known_aliases_in_manual_entry(
     for pa in aliases:
         if not pa.real_name:
             continue
-        for suf in (*_PEER_SUFFIXES, *_TEACHER_SUFFIXES):
+        for suf in _ALL_HONORIFIC_SUFFIXES:
             pairs[f"{pa.real_name}{suf}"] = pa.alias_label
         pairs[pa.real_name] = pa.alias_label
 

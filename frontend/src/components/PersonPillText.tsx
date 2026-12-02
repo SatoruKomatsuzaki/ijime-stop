@@ -78,10 +78,11 @@ export default function PersonPillText({
     .map(escapeRegExp);
 
   const defaultPattern = "(?:児童|生徒|友人|担任|先生|社員|同僚|上司|関係者)[A-ZＡ-Ｚ0-9]{1,3}";
-  const combinedSource =
+  const innerSource =
     customLabels.length > 0
-      ? `(${customLabels.join("|")}|${defaultPattern})`
-      : `(${defaultPattern})`;
+      ? `(?:${customLabels.join("|")}|${defaultPattern})`
+      : `(?:${defaultPattern})`;
+  const combinedSource = `([@＠]?${innerSource})`;
 
   const regex = new RegExp(combinedSource, "g");
   const parts = text.split(regex);
@@ -97,7 +98,8 @@ export default function PersonPillText({
       {parts.map((part, idx) => {
         if (!part) return null;
         if (checkRegex.test(part)) {
-          const role = inferRoleFromLabel(part, aliases);
+          const cleanLabel = part.replace(/^[@＠]+/, "");
+          const role = inferRoleFromLabel(cleanLabel, aliases);
           const style = PERSON_ROLE_META[role]?.pillClass || PERSON_ROLE_META.other.pillClass;
 
           if (onSelectAlias) {
@@ -105,11 +107,11 @@ export default function PersonPillText({
               <button
                 key={idx}
                 type="button"
-                onClick={() => onSelectAlias(part)}
-                title={`「${part}」が登場する記録を絞り込む`}
+                onClick={() => onSelectAlias(cleanLabel)}
+                title={`「${cleanLabel}」が登場する記録を絞り込む`}
                 className={`inline-flex items-center px-2.5 py-0.5 mx-0.5 rounded-full text-xs font-bold border align-baseline transition ${style}`}
               >
-                @{part}
+                @{cleanLabel}
               </button>
             );
           }
@@ -119,7 +121,7 @@ export default function PersonPillText({
               key={idx}
               className={`inline-flex items-center px-2.5 py-0.5 mx-0.5 rounded-full text-xs font-bold border align-baseline ${style}`}
             >
-              @{part}
+              @{cleanLabel}
             </span>
           );
         }

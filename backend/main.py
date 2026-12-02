@@ -486,6 +486,11 @@ def ai_structure_memo(
     )
 
     gemini_persons = structured.pop("persons", None)
+    overrides_raw = (
+        [ov.model_dump() for ov in payload.person_overrides]
+        if payload.person_overrides
+        else None
+    )
     safe_fact, safe_subj, safe_parties, detected_models = resolve_and_pseudonymize_for_user(
         db,
         user_id=current_user.id,
@@ -495,6 +500,7 @@ def ai_structure_memo(
         subjective_note=structured.get("subjective_note", ""),
         involved_parties=structured.get("involved_parties", ""),
         gemini_person_candidates=gemini_persons if isinstance(gemini_persons, list) else None,
+        person_overrides=overrides_raw,
     )
 
     structured["objective_fact"] = safe_fact

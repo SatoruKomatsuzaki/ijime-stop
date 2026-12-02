@@ -427,10 +427,18 @@ export async function fetchSafeIndex(mode: DomainMode): Promise<CertifiedOrganiz
   return handleJson(res);
 }
 
+export interface PersonOverridePayload {
+  real_name: string;
+  alias_label?: string;
+  role?: PersonRole;
+  protect: boolean;
+}
+
 export async function structureMemoWithAI(payload: {
   text: string;
   domain_mode: DomainMode;
   client_now_iso?: string;
+  person_overrides?: PersonOverridePayload[];
 }): Promise<AIStructuredDraft> {
   const res = await authFetch(`${API_BASE_URL}/api/ai/structure`, {
     method: "POST",

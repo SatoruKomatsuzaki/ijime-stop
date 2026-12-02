@@ -192,10 +192,20 @@ class CertifiedOrganizationOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class PersonOverrideIn(BaseModel):
+    real_name: str = Field(..., min_length=1, max_length=120)
+    alias_label: Optional[str] = Field(default=None, max_length=80)
+    role: Optional[str] = Field(
+        default=None, pattern="^(target|friend|teacher|other)$"
+    )
+    protect: bool = True
+
+
 class AIStructureRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=6000)
     domain_mode: str = Field(default="school", pattern="^(school|workplace)$")
     client_now_iso: Optional[str] = None
+    person_overrides: Optional[List[PersonOverrideIn]] = None
 
 
 class PersonAliasCreate(BaseModel):

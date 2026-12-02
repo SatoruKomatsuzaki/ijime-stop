@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
+  AtSign,
   Camera,
   Check,
   ChevronDown,
@@ -12,7 +13,9 @@ import {
   Gift,
   HeartHandshake,
   Lock,
+  LockOpen,
   Mic,
+  Plus,
   Sparkles,
   Square,
   X,
@@ -31,6 +34,10 @@ import {
   updatePersonAlias,
 } from "@/lib/api";
 import { DOMAIN_CONFIG, DomainMode } from "@/lib/domainConfig";
+import {
+  detectLivePersonsInText,
+  LivePersonOverride,
+} from "@/lib/livePersonDetector";
 
 interface EvidenceVaultProps {
   mode: DomainMode;
@@ -107,6 +114,17 @@ export default function EvidenceVault({
   const [structuring, setStructuring] = useState<boolean>(false);
   const [previewDraft, setPreviewDraft] = useState<AIStructuredDraft | null>(null);
   const [savingPreview, setSavingPreview] = useState<boolean>(false);
+
+  // Real-time Teams-style person detection & @mention state (while typing, BEFORE AI button)
+  const [liveOverrides, setLiveOverrides] = useState<Record<string, LivePersonOverride>>({});
+  const [activeLiveRealName, setActiveLiveRealName] = useState<string | null>(null);
+  const [mentionPickerOpen, setMentionPickerOpen] = useState<boolean>(false);
+  const [mentionQuery, setMentionQuery] = useState<string>("");
+  const [mentionTriggerRange, setMentionTriggerRange] = useState<{
+    start: number;
+    end: number;
+  } | null>(null);
+  const chatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Teams-style person pill quick editor on AI preview + timeline filter
   const [editingPerson, setEditingPerson] = useState<DetectedPerson | null>(null);
@@ -249,6 +267,64 @@ export default function EvidenceVault({
     }
   };
 
+  const syncAtMentionFromCursor = (val: string, cursorPos: number | null) => {
+    const pos = cursorPos ?? val.length;
+    const before = val.slice(0, pos);
+    const m = before.match(/(?:^|[\s、。！？「『（(\n])([@＠])([^\s@＠、。！？「』）)\n]{0,16})$/);
+    if (m && m.index !== undefined) {
+      const prefixLen = m[0].length - m[1].length - m[2].length;
+      const atStart = m.index + prefixLen;
+      setMentionTriggerRange({ start: atStart, end: pos });
+      setMentionQuery(m[2]);
+      setMentionPickerOpen(true);
+    } else if (mentionTriggerRange !== null) {
+      setMentionTriggerRange(null);
+      setMentionQuery("");
+      setMentionPickerOpen(false);
+    }
+  };
+
+  const insertAliasMention = (aliasLabel: string) => {
+    const token = `@${aliasLabel} `;
+    const el = chatTextareaRef.current;
+
+    let nextText: string;
+    let nextCursor: number;
+
+    if (mentionTriggerRange) {
+      nextText =
+        chatText.slice(0, mentionTriggerRange.start) +
+        token +
+        chatText.slice(mentionTriggerRange.end);
+      nextCursor = mentionTriggerRange.start + token.length;
+    } else if (el && typeof el.selectionStart === "number") {
+      const start = el.selectionStart;
+      const end = el.selectionEnd ?? start;
+      const needsLeadingSpace =
+        start > 0 && !/[\s、。！？「『（(\n]$/.test(chatText.slice(0, start)) ? " " : "";
+      const insertChunk = `${needsLeadingSpace}${token}`;
+      nextText = chatText.slice(0, start) + insertChunk + chatText.slice(end);
+      nextCursor = start + insertChunk.length;
+    } else {
+      const needsLeadingSpace =
+        chatText.length > 0 && !/[\s、。！？\n]$/.test(chatText) ? " " : "";
+      nextText = `${chatText}${needsLeadingSpace}${token}`;
+      nextCursor = nextText.length;
+    }
+
+    setChatText(nextText);
+    setMentionPickerOpen(false);
+    setMentionTriggerRange(null);
+    setMentionQuery("");
+
+    window.requestAnimationFrame(() => {
+      if (chatTextareaRef.current) {
+        chatTextareaRef.current.focus();
+        chatTextareaRef.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
+
   const handleStructureChat = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setErrorMsg(null);
@@ -265,15 +341,30 @@ export default function EvidenceVault({
       return;
     }
 
+    const livePersonsSnapshot = detectLivePersonsInText(
+      combinedText,
+      personAliases,
+      mode,
+      liveOverrides
+    );
+
     setStructuring(true);
     try {
       const draft = await structureMemoWithAI({
         text: combinedText,
         domain_mode: mode,
         client_now_iso: new Date().toISOString(),
+        person_overrides: livePersonsSnapshot.map((lp) => ({
+          real_name: lp.realName,
+          alias_label: lp.aliasLabel,
+          role: lp.role,
+          protect: lp.protect,
+        })),
       });
       setPreviewDraft(draft);
       setEditingPerson(null);
+      setActiveLiveRealName(null);
+      setMentionPickerOpen(false);
       setInterimSpeech("");
       onAliasesChanged?.();
     } catch (err: unknown) {
@@ -315,6 +406,9 @@ export default function EvidenceVault({
       setPreviewDraft(null);
       setChatText("");
       setChatAttachment(null);
+      setLiveOverrides({});
+      setActiveLiveRealName(null);
+      setMentionPickerOpen(false);
       setSavedNotice(true);
       window.setTimeout(() => setSavedNotice(false), 4500);
     } catch (err: unknown) {
@@ -448,6 +542,45 @@ export default function EvidenceVault({
     )
   );
 
+  // Real-time Teams-style live person detection while typing / speaking
+  const combinedLiveInput = `${chatText}${interimSpeech}`;
+  const liveDetectedPersons = detectLivePersonsInText(
+    combinedLiveInput,
+    personAliases,
+    mode,
+    liveOverrides
+  );
+  const mentionedAliasTags = personAliases.filter(
+    (pa) =>
+      (combinedLiveInput.includes(`@${pa.alias_label}`) ||
+        combinedLiveInput.includes(`＠${pa.alias_label}`)) &&
+      !liveDetectedPersons.some((lp) => lp.realName === pa.real_name)
+  );
+  const activeLivePerson =
+    liveDetectedPersons.find((lp) => lp.realName === activeLiveRealName) || null;
+
+  const normalizedMentionQuery = mentionQuery.trim().toLowerCase();
+  const filteredMentionAliases = normalizedMentionQuery
+    ? personAliases.filter(
+        (pa) =>
+          pa.alias_label.toLowerCase().includes(normalizedMentionQuery) ||
+          pa.real_name.toLowerCase().includes(normalizedMentionQuery)
+      )
+    : personAliases;
+
+  const fallbackQuickTags =
+    mode === "workplace"
+      ? [
+          { label: "社員A", role: "target" as PersonRole },
+          { label: "同僚B", role: "friend" as PersonRole },
+          { label: "上司A", role: "teacher" as PersonRole },
+        ]
+      : [
+          { label: "児童A", role: "target" as PersonRole },
+          { label: "友人B", role: "friend" as PersonRole },
+          { label: "担任A", role: "teacher" as PersonRole },
+        ];
+
   return (
     <div className="max-w-2xl mx-auto space-y-8">
       {/* ===================================================================== */}
@@ -465,10 +598,34 @@ export default function EvidenceVault({
         <form onSubmit={handleStructureChat} className="space-y-3">
           <div className="rounded-3xl bg-[#F8FAF9] border border-[#D4E1DE] p-4 focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2A6F68]/35 transition">
             <textarea
+              ref={chatTextareaRef}
               rows={3}
               value={chatText}
-              onChange={(e) => setChatText(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setChatText(val);
+                syncAtMentionFromCursor(val, e.target.selectionStart);
+              }}
+              onClick={(e) =>
+                syncAtMentionFromCursor(
+                  e.currentTarget.value,
+                  e.currentTarget.selectionStart
+                )
+              }
+              onKeyUp={(e) => {
+                if (e.key === "Escape") return;
+                syncAtMentionFromCursor(
+                  e.currentTarget.value,
+                  e.currentTarget.selectionStart
+                );
+              }}
               onKeyDown={(e) => {
+                if (e.key === "Escape" && mentionPickerOpen) {
+                  e.preventDefault();
+                  setMentionPickerOpen(false);
+                  setMentionTriggerRange(null);
+                  return;
+                }
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                   e.preventDefault();
                   handleStructureChat();
@@ -483,6 +640,264 @@ export default function EvidenceVault({
             {interimSpeech && (
               <div className="mt-1 text-sm text-[#2A6F68] italic">
                 {interimSpeech}…
+              </div>
+            )}
+
+            {/* =============================================================== */}
+            {/* REAL-TIME PERSON PILLS (Pops up immediately while typing/voice) */}
+            {/* =============================================================== */}
+            {(liveDetectedPersons.length > 0 || mentionedAliasTags.length > 0) && (
+              <div
+                data-testid="live-person-pills"
+                className="mt-2.5 pt-2.5 border-t border-[#E6EFED] space-y-2"
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {liveDetectedPersons.map((lp) => {
+                    const roleMeta =
+                      PERSON_ROLE_META[lp.role] || PERSON_ROLE_META.other;
+                    const isSelected = activeLiveRealName === lp.realName;
+                    return (
+                      <button
+                        key={lp.realName}
+                        type="button"
+                        data-testid={`live-pill-${lp.realName}`}
+                        onClick={() =>
+                          setActiveLiveRealName(isSelected ? null : lp.realName)
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border shadow-[0_1px_4px_rgba(42,111,104,0.06)] transition ${
+                          lp.protect
+                            ? roleMeta.pillClass
+                            : "bg-white text-slate-600 border-slate-300 hover:bg-slate-50"
+                        } ${isSelected ? "ring-2 ring-[#2A6F68]" : ""}`}
+                      >
+                        {lp.protect ? (
+                          <>
+                            <Lock className="w-3 h-3 shrink-0" />
+                            <span>
+                              {lp.displayMention} → @{lp.aliasLabel}
+                            </span>
+                            <span className="opacity-75 text-[10px]">
+                              （{lp.isRegistered ? "登録済み" : "自動保護"}）
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <LockOpen className="w-3 h-3 shrink-0 text-slate-400" />
+                            <span>{lp.displayMention}（そのままにする）</span>
+                          </>
+                        )}
+                      </button>
+                    );
+                  })}
+
+                  {mentionedAliasTags.map((pa) => {
+                    const roleMeta =
+                      PERSON_ROLE_META[pa.role] || PERSON_ROLE_META.other;
+                    return (
+                      <span
+                        key={`mention-${pa.id}`}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border ${roleMeta.pillClass}`}
+                      >
+                        <AtSign className="w-3 h-3 shrink-0" />
+                        <span>{pa.alias_label}</span>
+                        <span className="opacity-70 text-[10px]">
+                          （{roleMeta.label}）
+                        </span>
+                      </span>
+                    );
+                  })}
+                </div>
+
+                {/* Inline Popover when clicking a real-time person pill */}
+                {activeLivePerson && (
+                  <div
+                    data-testid="live-pill-editor"
+                    className="rounded-2xl bg-white border border-[#CFE0DD] p-3 space-y-2.5 text-xs shadow-sm"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-[#334155]">
+                        「{activeLivePerson.displayMention}」の保護設定
+                      </span>
+                      <div className="inline-flex rounded-full bg-[#F1F6F5] p-0.5 border border-[#DCE7E5]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLiveOverrides((prev) => ({
+                              ...prev,
+                              [activeLivePerson.realName]: {
+                                ...prev[activeLivePerson.realName],
+                                protect: true,
+                              },
+                            }))
+                          }
+                          className={`inline-flex items-center gap-1 px-3 py-1 rounded-full font-bold transition ${
+                            activeLivePerson.protect
+                              ? "bg-[#2A6F68] text-white shadow-xs"
+                              : "text-slate-600 hover:text-[#2A6F68]"
+                          }`}
+                        >
+                          <Lock className="w-3 h-3" />
+                          <span>仮名で守る</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLiveOverrides((prev) => ({
+                              ...prev,
+                              [activeLivePerson.realName]: {
+                                ...prev[activeLivePerson.realName],
+                                protect: false,
+                              },
+                            }))
+                          }
+                          className={`inline-flex items-center gap-1 px-3 py-1 rounded-full font-bold transition ${
+                            !activeLivePerson.protect
+                              ? "bg-slate-700 text-white shadow-xs"
+                              : "text-slate-600 hover:text-slate-800"
+                          }`}
+                        >
+                          <LockOpen className="w-3 h-3" />
+                          <span>そのままにする</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {activeLivePerson.protect && (
+                      <div className="pt-2 border-t border-[#EEF4F2] flex flex-wrap items-center gap-2">
+                        <div className="inline-flex items-center gap-1 rounded-xl border border-[#CFE0DD] bg-[#FAF9F6] px-2.5 py-1">
+                          <span className="text-slate-400 font-bold">@</span>
+                          <input
+                            type="text"
+                            aria-label="リアルタイム仮名ラベル"
+                            value={activeLivePerson.aliasLabel}
+                            onChange={(e) =>
+                              setLiveOverrides((prev) => ({
+                                ...prev,
+                                [activeLivePerson.realName]: {
+                                  ...prev[activeLivePerson.realName],
+                                  aliasLabel: e.target.value,
+                                  customLabelEdited: true,
+                                  protect: true,
+                                },
+                              }))
+                            }
+                            className="w-24 bg-transparent font-bold text-[#334155] focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap gap-1">
+                          {(Object.keys(PERSON_ROLE_META) as PersonRole[]).map(
+                            (rk) => (
+                              <button
+                                key={rk}
+                                type="button"
+                                onClick={() =>
+                                  setLiveOverrides((prev) => ({
+                                    ...prev,
+                                    [activeLivePerson.realName]: {
+                                      ...prev[activeLivePerson.realName],
+                                      role: rk,
+                                      protect: true,
+                                    },
+                                  }))
+                                }
+                                className={`px-2.5 py-1 rounded-full font-semibold transition ${
+                                  activeLivePerson.role === rk
+                                    ? "bg-[#2A6F68] text-white"
+                                    : "bg-[#F2F6F5] text-slate-600 hover:bg-[#E4EEEC]"
+                                }`}
+                              >
+                                {PERSON_ROLE_META[rk].label}
+                              </button>
+                            )
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setActiveLiveRealName(null)}
+                          className="ml-auto px-2.5 py-1 rounded-full text-slate-500 hover:bg-slate-100 font-medium"
+                        >
+                          閉じる
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* =============================================================== */}
+            {/* @ MENTION / 「＋登場人物をえらぶ」 ONE-TAP PICKER               */}
+            {/* =============================================================== */}
+            {mentionPickerOpen && (
+              <div
+                data-testid="mention-picker-panel"
+                className="mt-2.5 rounded-2xl bg-white border border-[#CFE0DD] p-3 space-y-2 shadow-sm"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-[#2A6F68] flex items-center gap-1">
+                    <AtSign className="w-3.5 h-3.5" />
+                    <span>登場人物タグをワンタップで挿入</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMentionPickerOpen(false);
+                      setMentionTriggerRange(null);
+                    }}
+                    aria-label="登場人物リストをとじる"
+                    className="p-0.5 text-slate-400 hover:text-slate-600 rounded-full"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {filteredMentionAliases.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {filteredMentionAliases.map((pa) => {
+                      const roleMeta =
+                        PERSON_ROLE_META[pa.role] || PERSON_ROLE_META.other;
+                      return (
+                        <button
+                          key={pa.id}
+                          type="button"
+                          onClick={() => insertAliasMention(pa.alias_label)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border transition ${roleMeta.pillClass}`}
+                        >
+                          <span>@{pa.alias_label}</span>
+                          <span className="opacity-75 text-[10px]">
+                            （{pa.real_name}・{roleMeta.label}）
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="text-[11px] text-slate-500">
+                      そのまま「〇〇くん」「〇〇先生」と書くだけで自動で仮名になります。先に仮名タグを入れることもできます：
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {fallbackQuickTags.map((qt) => {
+                        const roleMeta = PERSON_ROLE_META[qt.role];
+                        return (
+                          <button
+                            key={qt.label}
+                            type="button"
+                            onClick={() => insertAliasMention(qt.label)}
+                            className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold border transition ${roleMeta.pillClass}`}
+                          >
+                            <span>@{qt.label}</span>
+                            <span className="opacity-75 text-[10px]">
+                              （{roleMeta.label}）
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -501,9 +916,9 @@ export default function EvidenceVault({
               </div>
             )}
 
-            {/* Bottom Controls inside Chat Box: Photo + Mic (with Ripple) + Send */}
+            {/* Bottom Controls inside Chat Box: Mic + Photo + Person Picker + Send */}
             <div className="mt-3 pt-2.5 border-t border-[#E6EFED] flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {/* Voice Input Microphone Button with Soft Ripple Animation */}
                 <button
                   type="button"
@@ -543,6 +958,25 @@ export default function EvidenceVault({
                     className="hidden"
                   />
                 </label>
+
+                {/* ＋登場人物をえらぶ (@Mention Helper Button) */}
+                <button
+                  type="button"
+                  data-testid="open-mention-picker-btn"
+                  onClick={() => {
+                    setMentionTriggerRange(null);
+                    setMentionQuery("");
+                    setMentionPickerOpen((prev) => !prev);
+                  }}
+                  className={`inline-flex items-center gap-1 px-3.5 py-2.5 rounded-full border text-xs sm:text-sm font-medium transition ${
+                    mentionPickerOpen
+                      ? "bg-[#EDF5F4] border-[#2A6F68]/40 text-[#2A6F68] font-bold"
+                      : "bg-white border-[#E2ECEA] hover:bg-[#F2F6F5] text-slate-600"
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#2A6F68]" />
+                  <span>登場人物をえらぶ</span>
+                </button>
               </div>
 
               {/* Send / AI Organize Button */}

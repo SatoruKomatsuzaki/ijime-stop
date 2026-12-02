@@ -632,6 +632,67 @@ class MultiUserIsolationAndSecurityTest(unittest.TestCase):
             )
             self.assertEqual(del_steal.status_code, 403)
 
+            # 4. Mixed Kanji+Katakana full names + Kanji honorifics (君, 担任, 氏) without comma after 今日
+            uc_tok = client.post(
+                "/api/auth/dev-login",
+                json={"email": "mixed_name_user@example.local", "name": "保護者C"},
+            ).json()["access_token"]
+            uc_headers = {"Authorization": f"Bearer {uc_tok}"}
+
+            r_mix = client.post(
+                "/api/ai/structure",
+                headers=uc_headers,
+                json={
+                    "text": "今日藤井フミヤ君が廊下でノートを隠し、佐藤タロウくんも笑っていた。鈴木担任と佐々木氏に伝えた。",
+                    "domain_mode": "school",
+                },
+            )
+            self.assertEqual(r_mix.status_code, 200)
+            d_mix = r_mix.json()
+            for leaked in ("藤井", "フミヤ", "タロウ", "鈴木", "佐々木"):
+                self.assertNotIn(leaked, d_mix["objective_fact"])
+
+            uc_persons = client.get("/api/persons", headers=uc_headers).json()
+            uc_real_names = {p["real_name"]: p for p in uc_persons}
+            self.assertIn("藤井フミヤ", uc_real_names)
+            self.assertEqual(uc_real_names["藤井フミヤ"]["alias_label"], "児童A")
+            self.assertIn("佐藤タロウ", uc_real_names)
+            self.assertEqual(uc_real_names["佐藤タロウ"]["alias_label"], "児童B")
+            self.assertIn("鈴木担任", uc_real_names)
+            self.assertEqual(uc_real_names["鈴木担任"]["role"], "teacher")
+
+            # 5. Live person_overrides with protect=False leaves name as-is when requested
+            r_keep = client.post(
+                "/api/ai/structure",
+                headers=uc_headers,
+                json={
+                    "text": "今日藤井フミヤ君がプリントを配った。",
+                    "domain_mode": "school",
+                    "person_overrides": [
+                        {"real_name": "藤井フミヤ", "protect": False}
+                    ],
+                },
+            )
+            self.assertEqual(r_keep.status_code, 200)
+            self.assertIn("藤井フミヤ君", r_keep.json()["objective_fact"])
+
+            # 6. @mention tag inserted from picker (@児童A) is recognized & normalized cleanly
+            r_mention = client.post(
+                "/api/ai/structure",
+                headers=uc_headers,
+                json={
+                    "text": "放課後に @児童A が下駄箱の近くで悪口を言っていた。",
+                    "domain_mode": "school",
+                },
+            )
+            self.assertEqual(r_mention.status_code, 200)
+            d_mention = r_mention.json()
+            self.assertIn("児童A", d_mention["objective_fact"])
+            self.assertNotIn("@児童A", d_mention["objective_fact"])
+            self.assertTrue(
+                any(dp["alias_label"] == "児童A" for dp in d_mention["detected_persons"])
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
