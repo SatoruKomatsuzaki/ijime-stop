@@ -13,6 +13,7 @@ export interface AuthUser {
   created_at: string;
   school_code: string | null;
   telemetry_opt_in: boolean;
+  terms_accepted_at?: string | null;
 }
 
 export interface AuthTokenResponse {
@@ -790,4 +791,25 @@ export async function clearAllMyRecords(): Promise<{
     method: "DELETE",
   });
   return handleJson(res);
+}
+
+export async function acceptTermsAndPrivacy(): Promise<AuthUser> {
+  const res = await authFetch(`${API_BASE_URL}/api/auth/accept-terms`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ accepted: true }),
+  });
+  return handleJson(res);
+}
+
+export async function deleteMyAccount(): Promise<{
+  deleted: boolean;
+  message: string;
+}> {
+  const res = await authFetch(`${API_BASE_URL}/api/auth/account`, {
+    method: "DELETE",
+  });
+  const data = await handleJson<{ deleted: boolean; message: string }>(res);
+  clearStoredToken();
+  return data;
 }

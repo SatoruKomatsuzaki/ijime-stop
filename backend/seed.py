@@ -9,12 +9,20 @@ from sqlalchemy.orm import Session
 
 from models import (
     CertifiedOrganization,
+    CommunityNote,
     EvidenceRecord,
+    NoteVote,
     OrganizationReport,
     PersonAlias,
     RecordHandoffToken,
+    SchoolTelemetry,
     ShareToken,
+    User,
     WitnessInviteToken,
+)
+from school_transparency import (
+    compute_user_telemetry_hash,
+    recompute_note_bridging_status,
 )
 import security
 
@@ -592,6 +600,89 @@ def clear_all_records_for_user(db: Session, user_id: int) -> dict:
         "deleted_report_count": del_rep,
         "deleted_alias_count": del_alias,
         "deleted_share_count": del_share,
+    }
+
+
+def permanently_delete_user_and_all_data(db: Session, user: User) -> dict:
+    """
+    Right to Erasure (`DELETE /api/auth/account`):
+    Physically purge ALL records, uploaded files on disk, consultation logs,
+    encrypted person aliases, share/witness/handoff links, telemetry hashes,
+    community notes/votes, and the User row itself.
+    """
+    uid = user.id
+
+    # 1. Physically delete all uploaded attachment files on disk owned by `uid`
+    user_records = (
+        db.query(EvidenceRecord).filter(EvidenceRecord.user_id == uid).all()
+    )
+    deleted_files = 0
+    for rec in user_records:
+        if rec.attachment_stored_name:
+            try:
+                fpath = security.STORAGE_DIR / rec.attachment_stored_name
+                if fpath.is_file():
+                    fpath.unlink()
+                    deleted_files += 1
+            except OSError:
+                pass
+
+    # 2. Delete k-anonymous school telemetry entry derived from `uid`
+    u_hash = compute_user_telemetry_hash(uid)
+    db.query(SchoolTelemetry).filter(SchoolTelemetry.user_hash == u_hash).delete()
+
+    # 3. Clean up community note votes & authored community notes
+    voted_note_ids = [
+        v.note_id
+        for v in db.query(NoteVote).filter(NoteVote.voter_user_id == uid).all()
+    ]
+    db.query(NoteVote).filter(NoteVote.voter_user_id == uid).delete()
+    db.flush()
+    for nid in set(voted_note_ids):
+        note_obj = db.query(CommunityNote).filter(CommunityNote.id == nid).first()
+        if note_obj and note_obj.author_user_id != uid:
+            recompute_note_bridging_status(db, note_obj)
+
+    db.query(CommunityNote).filter(CommunityNote.author_user_id == uid).delete()
+
+    # 4. Detach any claimed handoff references, then delete all user-owned rows
+    db.query(RecordHandoffToken).filter(
+        RecordHandoffToken.claimed_by_user_id == uid
+    ).update({"claimed_by_user_id": None})
+
+    del_handoff = (
+        db.query(RecordHandoffToken)
+        .filter(RecordHandoffToken.source_user_id == uid)
+        .delete()
+    )
+    del_witness = (
+        db.query(WitnessInviteToken)
+        .filter(WitnessInviteToken.owner_user_id == uid)
+        .delete()
+    )
+    del_share = db.query(ShareToken).filter(ShareToken.user_id == uid).delete()
+    del_alias = db.query(PersonAlias).filter(PersonAlias.user_id == uid).delete()
+    del_rep = (
+        db.query(OrganizationReport)
+        .filter(OrganizationReport.user_id == uid)
+        .delete()
+    )
+    del_ev = db.query(EvidenceRecord).filter(EvidenceRecord.user_id == uid).delete()
+
+    # 5. Physically delete the User record itself
+    db.delete(user)
+    db.commit()
+
+    return {
+        "deleted": True,
+        "deleted_user_id": uid,
+        "deleted_evidence_count": del_ev,
+        "deleted_file_count": deleted_files,
+        "deleted_report_count": del_rep,
+        "deleted_alias_count": del_alias,
+        "deleted_share_count": del_share,
+        "deleted_witness_count": del_witness,
+        "deleted_handoff_count": del_handoff,
     }
 
 

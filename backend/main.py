@@ -11,7 +11,7 @@ from typing import List, Optional
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from ai_structurer import structure_free_text
@@ -46,6 +46,7 @@ from person_protector import (
     resolve_and_pseudonymize_for_user,
 )
 from schemas import (
+    AcceptTermsRequest,
     AIStructureRequest,
     AIStructureResponse,
     AuthConfigOut,
@@ -98,6 +99,7 @@ import security
 from seed import (
     build_readonly_sample_showcase,
     clear_all_records_for_user,
+    permanently_delete_user_and_all_data,
     seed_certified_organizations_if_empty,
     seed_demo_data_for_user,
 )
@@ -538,6 +540,53 @@ def update_my_settings(
     return current_user
 
 
+@app.post("/api/auth/accept-terms", response_model=UserOut)
+def accept_terms_and_privacy(
+    payload: AcceptTermsRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not payload.accepted:
+        raise HTTPException(
+            status_code=400,
+            detail="利用規約・免責事項およびプライバシーポリシーへの同意チェックが必要です。",
+        )
+    if not current_user.terms_accepted_at:
+        current_user.terms_accepted_at = (
+            datetime.now(JST).replace(microsecond=0).isoformat()
+        )
+        db.commit()
+        db.refresh(current_user)
+    return current_user
+
+
+@app.delete("/api/auth/account")
+def delete_my_account_and_all_data(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    result = permanently_delete_user_and_all_data(db, current_user)
+    resp = JSONResponse(
+        status_code=200,
+        content={
+            "message": "アカウントとすべての記録・添付ファイルを完全に削除しました。",
+            **result,
+        },
+    )
+    for cookie_name in ("access_token", "token", "session", "auth_token"):
+        resp.delete_cookie(key=cookie_name, path="/")
+    return resp
+
+
+def _get_user_total_storage_bytes(db: Session, user_id: int) -> int:
+    total = (
+        db.query(func.coalesce(func.sum(EvidenceRecord.attachment_size), 0))
+        .filter(EvidenceRecord.user_id == user_id)
+        .scalar()
+    )
+    return int(total or 0)
+
+
 # ==============================================================================
 # AUTHENTICATED & STRICTLY USER-ISOLATED ENDPOINTS
 # ==============================================================================
@@ -558,6 +607,25 @@ def ai_structure_memo(
     clean_text = payload.text.strip()
     if not clean_text:
         raise HTTPException(status_code=400, detail="整理するテキストを入力してください。")
+
+    # Enforce per-user daily AI structuring quota (DAILY_AI_LIMIT, default 20/day in JST)
+    today_jst = datetime.now(JST).strftime("%Y-%m-%d")
+    daily_limit = security.get_daily_ai_limit()
+    if current_user.ai_usage_date != today_jst:
+        current_user.ai_usage_date = today_jst
+        current_user.ai_usage_count = 0
+
+    if (current_user.ai_usage_count or 0) >= daily_limit:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"本日のAI自動整理のご利用上限（1日{daily_limit}回まで）に達しました。"
+                "明日になると再びご利用いただけます。お急ぎの場合は下の『自分で項目ごとに書く』からそのまま記録を残せます。"
+            ),
+        )
+
+    current_user.ai_usage_count = (current_user.ai_usage_count or 0) + 1
+    db.commit()
 
     structured = structure_free_text(
         text=clean_text,
@@ -799,7 +867,11 @@ async def create_evidence(
 
     upload_meta = None
     if attachment is not None and attachment.filename:
-        upload_meta = await security.validate_and_store_upload(attachment)
+        used_bytes = _get_user_total_storage_bytes(db, current_user.id)
+        upload_meta = await security.validate_and_store_upload(
+            attachment,
+            current_user_used_bytes=used_bytes,
+        )
 
     last_record = (
         db.query(EvidenceRecord)
@@ -1746,6 +1818,28 @@ def claim_record_handoff(
     )
     if not source_records:
         raise HTTPException(status_code=404, detail="引き継ぎ元の記録が見つかりませんでした。")
+
+    incoming_attachment_bytes = sum(
+        int(sr.attachment_size or 0)
+        for sr in source_records
+        if sr.attachment_stored_name
+    )
+    if incoming_attachment_bytes > 0:
+        used_bytes = _get_user_total_storage_bytes(db, current_user.id)
+        max_user_bytes, max_user_mb = security.get_max_user_storage_bytes()
+        if used_bytes + incoming_attachment_bytes > max_user_bytes:
+            max_disp = (
+                f"{int(max_user_mb)}"
+                if max_user_mb.is_integer()
+                else f"{max_user_mb:.1f}"
+            )
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    f"1アカウントあたりの保存容量上限（合計 {max_disp}MB まで）を超えるため、"
+                    "添付ファイル付きのバトンを取り込めません。不要な記録を削除してからお試しください。"
+                ),
+            )
 
     last_rec = (
         db.query(EvidenceRecord)

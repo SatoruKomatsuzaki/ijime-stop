@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  AlertTriangle,
   BookOpen,
   Briefcase,
   Building2,
@@ -15,7 +16,9 @@ import {
   MoreHorizontal,
   PenLine,
   Settings,
+  ShieldCheck,
   Trash2,
+  UserX,
   Users,
   X,
 } from "lucide-react";
@@ -23,8 +26,13 @@ import CamouflageStudyApp from "@/components/CamouflageStudyApp";
 import EvidenceVault from "@/components/EvidenceVault";
 import IijimeLogo from "@/components/IijimeLogo";
 import InactionTracker from "@/components/InactionTracker";
+import LegalDocsModal, {
+  LegalTab,
+  TermsConsentGate,
+} from "@/components/LegalDocsModal";
 import LoginScreen from "@/components/LoginScreen";
 import PersonAliasModal from "@/components/PersonAliasModal";
+import PublicHelplineCard from "@/components/PublicHelplineCard";
 import SampleShowcaseView from "@/components/SampleShowcaseView";
 import SchoolSettingsModal from "@/components/SchoolSettingsModal";
 import SentryEngine from "@/components/SentryEngine";
@@ -34,6 +42,7 @@ import {
   ChainVerification,
   clearAllMyRecords,
   clearStoredToken,
+  deleteMyAccount,
   EvidenceRecord,
   fetchCurrentUser,
   fetchEvidence,
@@ -76,6 +85,10 @@ export default function HomePage() {
   const [sampleGuideOpen, setSampleGuideOpen] = useState<boolean>(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState<boolean>(false);
   const [clearingAll, setClearingAll] = useState<boolean>(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalTab | null>(null);
+  const [deleteAccountStep, setDeleteAccountStep] = useState<0 | 1 | 2>(0);
+  const [deleteFinalAck, setDeleteFinalAck] = useState<boolean>(false);
+  const [deletingAccount, setDeletingAccount] = useState<boolean>(false);
   const [jumpTarget, setJumpTarget] = useState<{
     recordId: number;
     seq: number;
@@ -95,6 +108,9 @@ export default function HomePage() {
     setPersonAliases([]);
     setSampleGuideOpen(false);
     setClearConfirmOpen(false);
+    setLegalModalTab(null);
+    setDeleteAccountStep(0);
+    setDeleteFinalAck(false);
     setMenuOpen(false);
   }, []);
 
@@ -212,6 +228,17 @@ export default function HomePage() {
     resetUserSessionState();
   };
 
+  const handleConfirmDeleteAccount = async () => {
+    if (!deleteFinalAck) return;
+    setDeletingAccount(true);
+    try {
+      await deleteMyAccount();
+      resetUserSessionState();
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
+
   if (authChecking) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#FAF9F6] text-sm text-slate-400">
@@ -222,6 +249,20 @@ export default function HomePage() {
 
   if (!currentUser) {
     return <LoginScreen onAuthenticated={(user) => setCurrentUser(user)} />;
+  }
+
+  // First-Login Consent Guard: block recording features until user accepts Terms & Privacy
+  if (!currentUser.terms_accepted_at) {
+    return (
+      <TermsConsentGate
+        user={currentUser}
+        onAccepted={(updatedUser) => {
+          setCurrentUser(updatedUser);
+          showToast("同意が完了しました。安心して記録をはじめられます");
+        }}
+        onLogout={handleLogout}
+      />
+    );
   }
 
   const unresolvedDays =
@@ -258,6 +299,121 @@ export default function HomePage() {
           onClose={() => setAliasModalOpen(false)}
           onChanged={() => fetchPersonAliases().then(setPersonAliases)}
         />
+      )}
+
+      {/* Terms & Privacy Policy Modal */}
+      {legalModalTab && (
+        <LegalDocsModal
+          initialTab={legalModalTab}
+          onClose={() => setLegalModalTab(null)}
+        />
+      )}
+
+      {/* Two-Step Permanent Account & All Data Deletion Dialog */}
+      {deleteAccountStep > 0 && (
+        <div
+          data-testid="delete-account-modal"
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-xs p-4"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-white border border-[#E2EAE8] shadow-xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-[#9E473B]">
+                <AlertTriangle className="w-5 h-5 shrink-0" />
+                <h2 className="text-base sm:text-lg font-bold">
+                  {deleteAccountStep === 1
+                    ? "すべての記録とアカウントを削除しますか？"
+                    : "最終確認：本当に完全削除しますか？"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={deletingAccount}
+                onClick={() => {
+                  setDeleteAccountStep(0);
+                  setDeleteFinalAck(false);
+                }}
+                aria-label="とじる"
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-full"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {deleteAccountStep === 1 ? (
+              <>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  この操作を行うと、サーバーおよびディスク上から以下のすべての情報が<strong>完全に物理削除</strong>されます：
+                </p>
+                <ul className="list-disc list-inside text-xs text-slate-600 space-y-1 bg-[#FDF7F6] border border-[#F2DAD5] rounded-2xl p-3.5">
+                  <li>これまでのすべての記録・相談履歴・登場人物リスト</li>
+                  <li>アップロード済みのすべての写真・音声・PDFファイル</li>
+                  <li>発行済みの共有リンク・目撃お願いリンク・バトンリンク</li>
+                  <li>あなたのアカウント登録情報（{currentUser.email}）</li>
+                </ul>
+                <div className="flex items-center justify-end gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setDeleteAccountStep(0)}
+                    className="px-4 py-2.5 rounded-full bg-[#F2F6F5] hover:bg-[#E4EEEC] text-xs sm:text-sm font-bold text-slate-600 transition"
+                  >
+                    キャンセル
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="delete-account-next-step-btn"
+                    onClick={() => {
+                      setDeleteFinalAck(false);
+                      setDeleteAccountStep(2);
+                    }}
+                    className="px-5 py-2.5 rounded-full bg-[#9E473B] hover:bg-[#85392F] text-white text-xs sm:text-sm font-bold transition"
+                  >
+                    最終確認へすすむ
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  削除を実行すると即座にログアウトされ、<strong>削除された記録やファイルを復元することは一切できません。</strong>
+                </p>
+                <label className="flex items-start gap-2.5 p-3.5 rounded-2xl border border-[#F2DAD5] bg-[#FDF7F6] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={deleteFinalAck}
+                    onChange={(e) => setDeleteFinalAck(e.target.checked)}
+                    data-testid="delete-account-final-checkbox"
+                    className="mt-0.5 w-4 h-4 accent-[#9E473B] rounded shrink-0"
+                  />
+                  <span className="text-xs font-bold text-[#8C3D32] leading-relaxed">
+                    すべてのデータとアカウントが完全に物理削除され、元に戻せないことを理解しました
+                  </span>
+                </label>
+                <div className="flex items-center justify-end gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    disabled={deletingAccount}
+                    onClick={() => {
+                      setDeleteAccountStep(0);
+                      setDeleteFinalAck(false);
+                    }}
+                    className="px-4 py-2.5 rounded-full bg-[#F2F6F5] hover:bg-[#E4EEEC] text-xs sm:text-sm font-bold text-slate-600 transition"
+                  >
+                    やめる
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!deleteFinalAck || deletingAccount}
+                    onClick={handleConfirmDeleteAccount}
+                    data-testid="confirm-delete-account-final-btn"
+                    className="px-5 py-2.5 rounded-full bg-[#9E473B] hover:bg-[#7D3228] disabled:opacity-45 text-white text-xs sm:text-sm font-bold shadow-xs transition"
+                  >
+                    {deletingAccount ? "削除しています…" : "完全に削除して退会する"}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Clear-All Production Notebook Confirmation Dialog */}
@@ -461,6 +617,34 @@ export default function HomePage() {
                     type="button"
                     onClick={() => {
                       setMenuOpen(false);
+                      setLegalModalTab("terms");
+                    }}
+                    data-testid="menu-open-terms-btn"
+                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50 transition"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>利用規約・免責事項</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setLegalModalTab("privacy");
+                    }}
+                    data-testid="menu-open-privacy-btn"
+                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50 transition"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>プライバシーポリシー</span>
+                  </button>
+
+                  <div className="my-1 border-t border-[#EEF2F1]" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
                       setClearConfirmOpen(true);
                     }}
                     data-testid="menu-clear-all-btn"
@@ -472,9 +656,23 @@ export default function HomePage() {
 
                   <button
                     type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setDeleteFinalAck(false);
+                      setDeleteAccountStep(1);
+                    }}
+                    data-testid="menu-delete-account-btn"
+                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-medium text-[#9E473B] hover:bg-[#FDF2F0] transition"
+                  >
+                    <UserX className="w-3.5 h-3.5 shrink-0" />
+                    <span>すべての記録とアカウントを削除</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={handleLogout}
                     data-testid="logout-btn"
-                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold text-[#9E473B] hover:bg-[#FDF2F0] transition"
+                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 transition"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     <span>ログアウト</span>
@@ -621,6 +819,35 @@ export default function HomePage() {
           </main>
         </>
       )}
+
+      {/* Permanent Public Helplines & Legal Footer (Hidden on A4 Print) */}
+      <footer className="no-print border-t border-[#E6ECEA] bg-[#F5F8F7] py-8 px-4">
+        <div className="max-w-2xl mx-auto space-y-5">
+          {activeTab !== "consult" && <PublicHelplineCard compact />}
+
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 pt-1">
+            <span>&amp; you｜安心のきろくノート</span>
+            <div className="flex flex-wrap items-center justify-center gap-4">
+              <button
+                type="button"
+                data-testid="footer-terms-btn"
+                onClick={() => setLegalModalTab("terms")}
+                className="hover:text-[#2A6F68] underline underline-offset-2"
+              >
+                利用規約・免責事項
+              </button>
+              <button
+                type="button"
+                data-testid="footer-privacy-btn"
+                onClick={() => setLegalModalTab("privacy")}
+                className="hover:text-[#2A6F68] underline underline-offset-2"
+              >
+                プライバシーポリシー
+              </button>
+            </div>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

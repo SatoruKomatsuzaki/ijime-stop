@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import EscalationReport from "./EscalationReport";
+import PublicHelplineCard from "./PublicHelplineCard";
 import {
   CertifiedOrganization,
   ChainVerification,
@@ -790,6 +791,9 @@ export default function InactionTracker({
           <ChevronRight className="w-4 h-4 shrink-0 text-slate-400" />
         </Link>
       </div>
+
+      {/* Permanent Public Emergency Helplines Safety Net */}
+      <PublicHelplineCard />
     </div>
   );
 }

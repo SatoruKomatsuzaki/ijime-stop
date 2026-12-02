@@ -51,6 +51,11 @@ class User(Base):
     )
     telemetry_opt_in = Column(Boolean, nullable=False, default=False)
 
+    # Terms acceptance timestamp & daily AI structuring quota tracking
+    terms_accepted_at = Column(String(40), nullable=True)
+    ai_usage_date = Column(String(16), nullable=True)
+    ai_usage_count = Column(Integer, nullable=False, default=0)
+
     evidence_records = relationship(
         "EvidenceRecord", back_populates="user", cascade="all, delete-orphan"
     )

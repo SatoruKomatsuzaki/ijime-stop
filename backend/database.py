@@ -52,6 +52,18 @@ def ensure_schema_up_to_date() -> None:
                 conn.execute(
                     text("ALTER TABLE users ADD COLUMN telemetry_opt_in BOOLEAN NOT NULL DEFAULT 0")
                 )
+            if "terms_accepted_at" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN terms_accepted_at VARCHAR(40)")
+                )
+            if "ai_usage_date" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN ai_usage_date VARCHAR(16)")
+                )
+            if "ai_usage_count" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN ai_usage_count INTEGER NOT NULL DEFAULT 0")
+                )
 
     if "evidence_records" in existing_tables and not needs_rebuild:
         ev_cols = {c["name"] for c in inspector.get_columns("evidence_records")}

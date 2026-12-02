@@ -540,6 +540,281 @@ class ComprehensiveSecurityAuditTest(unittest.TestCase):
                     break
             self.assertTrue(hit_429, "Expected 429 rate limit on rapid public token probing")
 
+    # ==========================================================================
+    # 6. Per-User Storage Quota (MAX_USER_STORAGE_MB) & Daily AI Limit (DAILY_AI_LIMIT)
+    # ==========================================================================
+    def test_6_storage_and_daily_ai_quotas_enforced(self):
+        with TestClient(app) as client:
+            u1 = client.post(
+                "/api/auth/dev-login",
+                json={"email": "quota_u1@example.local", "name": "クォータ検証1"},
+            ).json()
+            u2 = client.post(
+                "/api/auth/dev-login",
+                json={"email": "quota_u2@example.local", "name": "クォータ検証2"},
+            ).json()
+            h1 = {"Authorization": f"Bearer {u1['access_token']}"}
+            h2 = {"Authorization": f"Bearer {u2['access_token']}"}
+
+            # 1) Storage Quota: set MAX_USER_STORAGE_MB = 0.02 (~20.9 KB)
+            # _generate_demo_sentry_wav(0.5) is ~16 KB -> 1st succeeds, 2nd exceeds 20.9 KB -> 413!
+            wav_16kb = _generate_demo_sentry_wav(0.5)
+            with patch.dict(os.environ, {"MAX_USER_STORAGE_MB": "0.02"}):
+                ok_up = client.post(
+                    "/api/evidence",
+                    headers=h1,
+                    data={
+                        "domain_mode": "school",
+                        "source_type": "sentry_decibel",
+                        "occurred_at": "2026-12-02T09:00",
+                        "location": "廊下",
+                        "reporter_role": "victim",
+                        "objective_fact": "1件目の音声（上限内）",
+                    },
+                    files={"attachment": ("clip1.wav", io.BytesIO(wav_16kb), "audio/wav")},
+                )
+                self.assertEqual(ok_up.status_code, 200)
+
+                over_up = client.post(
+                    "/api/evidence",
+                    headers=h1,
+                    data={
+                        "domain_mode": "school",
+                        "source_type": "sentry_decibel",
+                        "occurred_at": "2026-12-02T09:05",
+                        "location": "廊下",
+                        "reporter_role": "victim",
+                        "objective_fact": "2件目の音声（容量超過）",
+                    },
+                    files={"attachment": ("clip2.wav", io.BytesIO(wav_16kb), "audio/wav")},
+                )
+                self.assertEqual(over_up.status_code, 413)
+                self.assertIn("保存容量上限", over_up.json()["detail"])
+
+                # User 2 has an independent storage bucket -> succeeds!
+                u2_up = client.post(
+                    "/api/evidence",
+                    headers=h2,
+                    data={
+                        "domain_mode": "school",
+                        "source_type": "sentry_decibel",
+                        "occurred_at": "2026-12-02T09:10",
+                        "location": "教室",
+                        "reporter_role": "victim",
+                        "objective_fact": "別ユーザーの音声",
+                    },
+                    files={"attachment": ("u2.wav", io.BytesIO(wav_16kb), "audio/wav")},
+                )
+                self.assertEqual(u2_up.status_code, 200)
+
+            # 2) Daily AI Structuring Quota: set DAILY_AI_LIMIT = 3 -> 4th call returns 429!
+            with patch.dict(os.environ, {"DAILY_AI_LIMIT": "3"}):
+                for idx in range(3):
+                    r_ok = client.post(
+                        "/api/ai/structure",
+                        headers=h1,
+                        json={
+                            "text": f"{idx + 1}回目のAI整理テスト。教室で悪口を言われた。",
+                            "domain_mode": "school",
+                        },
+                    )
+                    self.assertEqual(r_ok.status_code, 200)
+
+                r_limit = client.post(
+                    "/api/ai/structure",
+                    headers=h1,
+                    json={
+                        "text": "4回目のAI整理テスト（上限超過）。",
+                        "domain_mode": "school",
+                    },
+                )
+                self.assertEqual(r_limit.status_code, 429)
+                self.assertIn("1日3回まで", r_limit.json()["detail"])
+
+                # User 2 is unaffected by User 1's daily AI quota
+                r_u2 = client.post(
+                    "/api/ai/structure",
+                    headers=h2,
+                    json={
+                        "text": "別ユーザーのAI整理テスト。",
+                        "domain_mode": "school",
+                    },
+                )
+                self.assertEqual(r_u2.status_code, 200)
+
+    # ==========================================================================
+    # 7. Terms Consent Lifecycle & Complete Account / File Physical Erasure
+    # ==========================================================================
+    def test_7_terms_consent_and_complete_account_physical_deletion(self):
+        with TestClient(app) as client:
+            login_res = client.post(
+                "/api/auth/dev-login",
+                json={"email": "delete_me@example.local", "name": "退会検証ユーザー"},
+            )
+            self.assertEqual(login_res.status_code, 200)
+            user_data = login_res.json()["user"]
+            del_uid = user_data["id"]
+            self.assertIsNone(user_data["terms_accepted_at"])
+            del_h = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
+            # Rejects unaccepted terms payload (400), accepts True and persists timestamp
+            bad_terms = client.post(
+                "/api/auth/accept-terms",
+                headers=del_h,
+                json={"accepted": False},
+            )
+            self.assertEqual(bad_terms.status_code, 400)
+
+            ok_terms = client.post(
+                "/api/auth/accept-terms",
+                headers=del_h,
+                json={"accepted": True},
+            )
+            self.assertEqual(ok_terms.status_code, 200)
+            self.assertIsNotNone(ok_terms.json()["terms_accepted_at"])
+
+            # Neighbor user whose records & files MUST survive untouched
+            keep_login = client.post(
+                "/api/auth/dev-login",
+                json={"email": "neighbor_keep@example.local", "name": "残存ユーザー"},
+            ).json()
+            keep_h = {"Authorization": f"Bearer {keep_login['access_token']}"}
+
+            png_bytes = _generate_demo_notebook_png()
+            wav_bytes = _generate_demo_sentry_wav(0.4)
+
+            ev_photo = client.post(
+                "/api/evidence",
+                headers=del_h,
+                data={
+                    "domain_mode": "school",
+                    "source_type": "vault_log",
+                    "occurred_at": "2026-12-02T13:00",
+                    "location": "教室",
+                    "reporter_role": "guardian",
+                    "objective_fact": "削除対象の写真付き記録",
+                },
+                files={"attachment": ("del_photo.png", io.BytesIO(png_bytes), "image/png")},
+            ).json()
+
+            ev_audio = client.post(
+                "/api/evidence",
+                headers=del_h,
+                data={
+                    "domain_mode": "school",
+                    "source_type": "sentry_decibel",
+                    "occurred_at": "2026-12-02T13:15",
+                    "location": "廊下",
+                    "reporter_role": "victim",
+                    "objective_fact": "削除対象の音声付き記録",
+                },
+                files={"attachment": ("del_voice.wav", io.BytesIO(wav_bytes), "audio/wav")},
+            ).json()
+
+            keep_ev = client.post(
+                "/api/evidence",
+                headers=keep_h,
+                data={
+                    "domain_mode": "school",
+                    "source_type": "vault_log",
+                    "occurred_at": "2026-12-02T13:20",
+                    "location": "体育館",
+                    "reporter_role": "guardian",
+                    "objective_fact": "別ユーザーの消えてはいけない記録",
+                },
+                files={"attachment": ("keep.png", io.BytesIO(png_bytes), "image/png")},
+            ).json()
+
+            client.post(
+                "/api/org-reports",
+                headers=del_h,
+                json={
+                    "domain_mode": "school",
+                    "reported_at_iso": "2026-12-01T10:00:00+09:00",
+                    "reported_to": "担任",
+                    "report_method": "電話",
+                    "report_summary": "削除対象の相談",
+                    "response_status": "monitoring",
+                    "response_note": "",
+                },
+            )
+            client.post(
+                "/api/persons",
+                headers=del_h,
+                json={"real_name": "消去対象実名", "alias_label": "児童X", "role": "target"},
+            )
+            share_tok = client.post(
+                "/api/shares",
+                headers=del_h,
+                json={"domain_mode": "school", "recipient_label": "相談先", "expires_hours": 24},
+            ).json()["token"]
+            wit_tok = client.post(
+                "/api/witness/invites",
+                headers=del_h,
+                json={"domain_mode": "school", "label": "協力者", "expires_hours": 24},
+            ).json()["token"]
+
+            del_photo_path = Path(security.STORAGE_DIR) / ev_photo["attachment_stored_name"]
+            del_audio_path = Path(security.STORAGE_DIR) / ev_audio["attachment_stored_name"]
+            keep_photo_path = Path(security.STORAGE_DIR) / keep_ev["attachment_stored_name"]
+            self.assertTrue(del_photo_path.is_file())
+            self.assertTrue(del_audio_path.is_file())
+            self.assertTrue(keep_photo_path.is_file())
+
+            # Unauthenticated account deletion is rejected (401)
+            self.assertEqual(client.delete("/api/auth/account").status_code, 401)
+
+            # Execute complete account & data physical deletion
+            del_res = client.delete("/api/auth/account", headers=del_h)
+            self.assertEqual(del_res.status_code, 200)
+            self.assertTrue(del_res.json()["deleted"])
+
+            # 1) Old JWT is immediately invalid (401) because User row no longer exists
+            self.assertEqual(client.get("/api/auth/me", headers=del_h).status_code, 401)
+            self.assertEqual(client.get("/api/evidence", headers=del_h).status_code, 401)
+
+            # 2) Uploaded photo & audio files are physically purged from disk
+            self.assertFalse(del_photo_path.exists())
+            self.assertFalse(del_audio_path.exists())
+
+            # 3) Share & witness links no longer exist (404)
+            self.assertEqual(client.get(f"/api/share/{share_tok}").status_code, 404)
+            self.assertEqual(client.get(f"/api/witness/invites/{wit_tok}").status_code, 404)
+
+            # 4) Direct SQLite verification: ZERO rows remain for deleted user across all tables
+            conn = sqlite3.connect(str(DB_PATH))
+            try:
+                self.assertEqual(
+                    conn.execute("SELECT COUNT(*) FROM users WHERE id = ?", (del_uid,)).fetchone()[0],
+                    0,
+                )
+                for tbl in (
+                    "evidence_records",
+                    "organization_reports",
+                    "person_aliases",
+                    "share_tokens",
+                ):
+                    cnt = conn.execute(
+                        f"SELECT COUNT(*) FROM {tbl} WHERE user_id = ?", (del_uid,)
+                    ).fetchone()[0]
+                    self.assertEqual(cnt, 0, f"Expected 0 rows in {tbl} after account deletion")
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM witness_invite_tokens WHERE owner_user_id = ?",
+                        (del_uid,),
+                    ).fetchone()[0],
+                    0,
+                )
+            finally:
+                conn.close()
+
+            # 5) Neighbor user's record and disk file are 100% intact
+            self.assertTrue(keep_photo_path.is_file())
+            self.assertEqual(
+                len(client.get("/api/evidence?mode=school", headers=keep_h).json()),
+                1,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

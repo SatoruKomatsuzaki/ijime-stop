@@ -10,8 +10,13 @@ class UserOut(BaseModel):
     created_at: str
     school_code: Optional[str] = None
     telemetry_opt_in: bool = False
+    terms_accepted_at: Optional[str] = None
 
     model_config = {"from_attributes": True}
+
+
+class AcceptTermsRequest(BaseModel):
+    accepted: bool = Field(...)
 
 
 class UserSettingsUpdate(BaseModel):

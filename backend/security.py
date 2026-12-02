@@ -52,6 +52,26 @@ def _is_prod_env() -> bool:
     return env == "production"
 
 
+def get_max_user_storage_bytes() -> Tuple[int, float]:
+    """Return `(max_bytes, max_mb)` from `MAX_USER_STORAGE_MB` (default 100 MB per user)."""
+    try:
+        max_mb = float(os.getenv("MAX_USER_STORAGE_MB", "100"))
+        if max_mb <= 0:
+            max_mb = 100.0
+    except ValueError:
+        max_mb = 100.0
+    return int(max_mb * 1024 * 1024), max_mb
+
+
+def get_daily_ai_limit() -> int:
+    """Return per-user daily limit for `/api/ai/structure` from `DAILY_AI_LIMIT` (default 20)."""
+    try:
+        limit = int(os.getenv("DAILY_AI_LIMIT", "20"))
+        return max(1, limit)
+    except ValueError:
+        return 20
+
+
 # ==============================================================================
 # 1. Symmetric Encryption (Fernet / AES-128-CBC + HMAC-SHA256) for Real Names
 # ==============================================================================
@@ -261,10 +281,15 @@ def strip_image_metadata_with_pillow(
 # ==============================================================================
 # 3. Hardened Upload Validator & Safe Storage Path Resolver
 # ==============================================================================
-async def validate_and_store_upload(upload: UploadFile) -> dict:
+async def validate_and_store_upload(
+    upload: UploadFile,
+    *,
+    current_user_used_bytes: int = 0,
+) -> dict:
     """
     1. Reject path traversal characters (`..`, `/`, `\\`, NUL) in filename.
-    2. Enforce strict extension whitelist + per-category byte size cap (10MB image / 25MB audio).
+    2. Enforce strict extension whitelist + per-category byte size cap (10MB image / 25MB audio)
+       AND per-account cumulative storage cap (`MAX_USER_STORAGE_MB`, default 100MB).
     3. Verify real file header magic bytes match the declared extension.
     4. Strip EXIF/GPS/device metadata from all images via Pillow.
     5. Store under randomized UUID filename strictly inside `STORAGE_DIR`.
@@ -300,6 +325,10 @@ async def validate_and_store_upload(upload: UploadFile) -> dict:
         else MAX_IMAGE_UPLOAD_BYTES
     )
     max_mb_label = "25MB" if expected_mime in AUDIO_MIMES else "10MB"
+    max_user_bytes, max_user_mb = get_max_user_storage_bytes()
+    max_user_mb_disp = (
+        f"{int(max_user_mb)}" if max_user_mb.is_integer() else f"{max_user_mb:.1f}"
+    )
 
     chunks = []
     total_bytes = 0
@@ -312,6 +341,14 @@ async def validate_and_store_upload(upload: UploadFile) -> dict:
             raise HTTPException(
                 status_code=413,
                 detail=f"ファイルサイズ上限（{max_mb_label}）を超えています。",
+            )
+        if current_user_used_bytes + total_bytes > max_user_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    f"1アカウントあたりの保存容量上限（合計 {max_user_mb_disp}MB まで）を超えているため、"
+                    "これ以上ファイルを添付できません。不要な記録を削除してから再度お試しください。"
+                ),
             )
         chunks.append(chunk)
 
@@ -334,6 +371,15 @@ async def validate_and_store_upload(upload: UploadFile) -> dict:
     if detected_mime in IMAGE_MIMES:
         final_bytes, exif_stripped = strip_image_metadata_with_pillow(
             raw_bytes, detected_mime
+        )
+
+    if current_user_used_bytes + len(final_bytes) > max_user_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"1アカウントあたりの保存容量上限（合計 {max_user_mb_disp}MB まで）を超えているため、"
+                "これ以上ファイルを添付できません。不要な記録を削除してから再度お試しください。"
+            ),
         )
 
     file_sha256 = hashlib.sha256(final_bytes).hexdigest()

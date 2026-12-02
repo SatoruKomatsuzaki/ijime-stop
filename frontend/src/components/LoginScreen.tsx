@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import Script from "next/script";
 import { Lock } from "lucide-react";
 import IijimeLogo from "./IijimeLogo";
+import LegalDocsModal, { LegalTab } from "./LegalDocsModal";
 import {
   AuthConfig,
   AuthUser,
@@ -41,6 +42,7 @@ export default function LoginScreen({ onAuthenticated }: LoginScreenProps) {
   const [gsiReady, setGsiReady] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [legalModalTab, setLegalModalTab] = useState<LegalTab | null>(null);
 
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
 
@@ -119,6 +121,13 @@ export default function LoginScreen({ onAuthenticated }: LoginScreenProps) {
 
   return (
     <div className="min-h-screen bg-[#FAF9F6] text-[#334155] flex flex-col items-center justify-center px-4 py-12">
+      {legalModalTab && (
+        <LegalDocsModal
+          initialTab={legalModalTab}
+          onClose={() => setLegalModalTab(null)}
+        />
+      )}
+
       {googleClientId && (
         <Script
           src="https://accounts.google.com/gsi/client"
@@ -205,12 +214,28 @@ export default function LoginScreen({ onAuthenticated }: LoginScreenProps) {
           )}
         </div>
 
-        {/* Quiet Privacy Footer */}
-        <div className="pt-4 border-t border-[#EEF3F2]">
+        {/* Quiet Privacy & Legal Footer */}
+        <div className="pt-4 border-t border-[#EEF3F2] space-y-2.5">
           <p className="text-xs text-slate-400 leading-relaxed flex items-center justify-center gap-1.5">
             <Lock className="w-3.5 h-3.5 text-[#2A6F68] shrink-0" />
             <span>記録や写真はアカウントごとに完全に保護されます</span>
           </p>
+          <div className="flex items-center justify-center gap-4 text-[11px] text-slate-500">
+            <button
+              type="button"
+              onClick={() => setLegalModalTab("terms")}
+              className="hover:text-[#2A6F68] underline underline-offset-2"
+            >
+              利用規約・免責事項
+            </button>
+            <button
+              type="button"
+              onClick={() => setLegalModalTab("privacy")}
+              className="hover:text-[#2A6F68] underline underline-offset-2"
+            >
+              プライバシーポリシー
+            </button>
+          </div>
         </div>
       </div>
     </div>
