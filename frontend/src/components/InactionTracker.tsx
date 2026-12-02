@@ -1,19 +1,29 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
+import Link from "next/link";
 import {
-  AlertTriangle,
-  Building2,
+  Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
-  Gavel,
-  Plus,
-  RefreshCw,
-  Scale,
-  Send,
+  Copy,
+  ExternalLink,
+  FileText,
+  HeartHandshake,
+  Share2,
+  X,
 } from "lucide-react";
+import EscalationReport from "./EscalationReport";
 import {
+  CertifiedOrganization,
+  ChainVerification,
   createOrgReport,
+  createShareToken,
+  EvidenceRecord,
   OrganizationReport,
+  revokeShareToken,
+  ShareToken,
   StatutoryRiskSummary,
   updateOrgReportStatus,
 } from "@/lib/api";
@@ -25,52 +35,35 @@ import {
 
 interface InactionTrackerProps {
   mode: DomainMode;
+  records: EvidenceRecord[];
   reports: OrganizationReport[];
   riskSummary: StatutoryRiskSummary | null;
+  chainVerification: ChainVerification | null;
+  shareTokens: ShareToken[];
+  safeOrgs: CertifiedOrganization[];
   onChanged: () => void;
-  onJumpToReportTab?: () => void;
-}
-
-function formatDurationDHMS(totalSeconds: number) {
-  const safe = Math.max(0, Math.floor(totalSeconds));
-  const days = Math.floor(safe / 86400);
-  const hours = Math.floor((safe % 86400) / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = safe % 60;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return { days, hours: pad(hours), mins: pad(mins), secs: pad(secs) };
+  onSharesUpdated: () => void;
 }
 
 export default function InactionTracker({
   mode,
+  records,
   reports,
   riskSummary,
+  chainVerification,
+  shareTokens,
+  safeOrgs,
   onChanged,
-  onJumpToReportTab,
+  onSharesUpdated,
 }: InactionTrackerProps) {
   const dict = DOMAIN_CONFIG[mode];
 
-  // Live ticking counter anchored to oldest_unresolved_reported_at
-  const [liveElapsedSec, setLiveElapsedSec] = useState<number>(
-    riskSummary?.inaction_seconds || 0
-  );
+  const [showOfficialReport, setShowOfficialReport] = useState<boolean>(false);
+  const [showShareBox, setShowShareBox] = useState<boolean>(false);
+  const [showConsultForm, setShowConsultForm] = useState<boolean>(false);
+  const [showSafeGuide, setShowSafeGuide] = useState<boolean>(false);
 
-  useEffect(() => {
-    if (!riskSummary?.oldest_unresolved_reported_at) {
-      setLiveElapsedSec(0);
-      return;
-    }
-    const originMs = new Date(riskSummary.oldest_unresolved_reported_at).getTime();
-    const updateTick = () => {
-      const diff = Math.max(0, Math.floor((Date.now() - originMs) / 1000));
-      setLiveElapsedSec(diff);
-    };
-    updateTick();
-    const id = window.setInterval(updateTick, 1000);
-    return () => window.clearInterval(id);
-  }, [riskSummary?.oldest_unresolved_reported_at]);
-
-  // Form state for adding a school/workplace report
+  // Consultation memo form
   const getNowLocal = () => {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
@@ -81,378 +74,374 @@ export default function InactionTracker({
 
   const [reportedAt, setReportedAt] = useState<string>(getNowLocal());
   const [reportedTo, setReportedTo] = useState<string>("");
-  const [reportMethod, setReportMethod] = useState<string>(
-    mode === "school" ? "連絡帳および電話連絡" : "社内相談窓口メール・面談"
-  );
   const [reportSummary, setReportSummary] = useState<string>("");
-  const [responseStatus, setResponseStatus] = useState<string>("unaddressed");
   const [responseNote, setResponseNote] = useState<string>("");
-  const [saving, setSaving] = useState<boolean>(false);
-  const [updatingId, setUpdatingId] = useState<number | null>(null);
+  const [savingConsult, setSavingConsult] = useState<boolean>(false);
 
-  useEffect(() => {
-    setReportMethod(mode === "school" ? "連絡帳および電話連絡" : "社内相談窓口メール・面談");
-  }, [mode]);
+  // Trusted share link form
+  const [recipientLabel, setRecipientLabel] = useState<string>("");
+  const [creatingToken, setCreatingToken] = useState<boolean>(false);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
 
-  const handleAddReport = async (e: React.FormEvent) => {
+  const elapsedDays = Math.max(0, Math.floor(riskSummary?.inaction_days_float ?? 0));
+  const hasUnresolved = (riskSummary?.unresolved_report_count ?? 0) > 0;
+
+  const handleAddConsult = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reportedTo.trim() || !reportSummary.trim()) return;
-    setSaving(true);
+    setSavingConsult(true);
     try {
       await createOrgReport({
         domain_mode: mode,
         reported_at_iso: reportedAt,
         reported_to: reportedTo.trim(),
-        report_method: reportMethod.trim(),
+        report_method: mode === "school" ? "連絡帳・電話・面談" : "窓口相談・メール",
         report_summary: reportSummary.trim(),
-        response_status: responseStatus,
+        response_status: "monitoring",
         response_note: responseNote.trim(),
       });
       setReportedTo("");
       setReportSummary("");
       setResponseNote("");
+      setShowConsultForm(false);
       onChanged();
     } finally {
-      setSaving(false);
+      setSavingConsult(false);
     }
   };
 
-  const handleQuickStatusUpdate = async (
-    rep: OrganizationReport,
-    nextStatus: string
-  ) => {
-    setUpdatingId(rep.id);
+  const handleStatusChange = async (rep: OrganizationReport, status: string) => {
+    await updateOrgReportStatus(rep.id, {
+      response_status: status,
+      response_note: rep.response_note,
+    });
+    onChanged();
+  };
+
+  const handleCreateShare = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetName =
+      recipientLabel.trim() ||
+      (mode === "school" ? "教育委員会・ご相談担当者様" : "相談窓口・弁護士先生");
+    setCreatingToken(true);
     try {
-      await updateOrgReportStatus(rep.id, {
-        response_status: nextStatus,
-        response_note: rep.response_note,
+      await createShareToken({
+        domain_mode: mode,
+        recipient_label: targetName,
+        purpose: dict.reportDocumentTitle,
+        expires_hours: 168,
       });
-      onChanged();
+      setRecipientLabel("");
+      onSharesUpdated();
     } finally {
-      setUpdatingId(null);
+      setCreatingToken(false);
     }
   };
 
-  const dhms = formatDurationDHMS(liveElapsedSec);
-  const hasUnresolved = (riskSummary?.unresolved_report_count || 0) > 0;
+  const copyUrl = async (share: ShareToken) => {
+    const url = `${window.location.origin}/share/${share.token}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(share.id);
+      window.setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
+  // When Official A4 Report is opened, display the clean printable second-layer sheet
+  if (showOfficialReport) {
+    return (
+      <EscalationReport
+        mode={mode}
+        records={records}
+        reports={reports}
+        riskSummary={riskSummary}
+        chainVerification={chainVerification}
+        onClose={() => setShowOfficialReport(false)}
+      />
+    );
+  }
+
+  const activeShares = shareTokens.filter((s) => !s.is_revoked);
 
   return (
-    <div className="space-y-6">
-      {/* Top Grid: Live Red Inaction Counter + Statutory Risk Alert */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Red Inaction Timer Card */}
-        <div
-          data-testid="inaction-timer-card"
-          className={`lg:col-span-5 rounded-2xl p-5 border-2 shadow-sm flex flex-col justify-between ${
-            hasUnresolved
-              ? "bg-rose-950 text-white border-rose-600"
-              : "bg-emerald-950 text-white border-emerald-600"
-          }`}
-        >
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <span
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold ${
-                  hasUnresolved
-                    ? "bg-rose-600 text-white animate-pulse"
-                    : "bg-emerald-600 text-white"
-                }`}
-              >
-                <Clock className="w-3.5 h-3.5" />
-                {hasUnresolved
-                  ? "組織の不作為（放置日数）カウントアップ中"
-                  : "未対応・放置案件なし"}
-              </span>
-              <span className="text-[11px] font-mono text-rose-200">
-                初期対応SLA基準: 48時間以内
-              </span>
-            </div>
-
-            <h2 className="mt-3 text-sm font-semibold text-rose-100">
-              初回報告（{dict.orgUnitName}）からの未解決経過時間：
-            </h2>
-
-            {hasUnresolved ? (
-              <div
-                data-testid="inaction-red-counter"
-                className="mt-2 py-4 px-3 rounded-xl bg-black/35 border border-rose-500/50 text-center"
-              >
-                <div className="font-mono font-extrabold text-3xl sm:text-4xl text-rose-400 tracking-tight">
-                  {dhms.days}
-                  <span className="text-lg text-rose-200 mx-1">日</span>
-                  {dhms.hours}
-                  <span className="text-lg text-rose-200 mx-1">時間</span>
-                  {dhms.mins}
-                  <span className="text-lg text-rose-200 mx-1">分</span>
-                  {dhms.secs}
-                  <span className="text-lg text-rose-200 ml-1">秒</span>
-                </div>
-                <p className="text-xs text-rose-200 mt-2">
-                  「未対応」または具体的措置のない「様子見」が {riskSummary?.unresolved_report_count} 件継続中
-                </p>
-              </div>
-            ) : (
-              <div className="mt-3 py-6 px-4 rounded-xl bg-black/25 text-center text-emerald-200 text-sm font-bold">
-                現在、放置状態の相談履歴はありません（すべて指導・エスカレーション対応済）
-              </div>
-            )}
-          </div>
-
-          <div className="mt-4 pt-3 border-t border-white/15 flex items-center justify-between text-xs">
-            <span className="text-rose-200">
-              保健室/別室: <strong>{riskSummary?.separate_room_count ?? 0}件</strong> ／ 欠席/休職:{" "}
-              <strong>{riskSummary?.absent_count ?? 0}件</strong>
-            </span>
-            {onJumpToReportTab && (
-              <button
-                type="button"
-                onClick={onJumpToReportTab}
-                className="px-3 py-1.5 rounded-lg bg-white text-rose-950 font-bold hover:bg-rose-100 transition"
-              >
-                A4報告書を生成 →
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Legal / Statutory Alert Box */}
-        <div
-          data-testid="statutory-alert-card"
-          className={`lg:col-span-7 rounded-2xl p-5 border-2 shadow-sm space-y-3 ${
-            riskSummary?.risk_level === "critical"
-              ? "bg-rose-50 border-rose-400 text-rose-950"
-              : riskSummary?.risk_level === "high"
-              ? "bg-amber-50 border-amber-400 text-amber-950"
-              : "bg-slate-50 border-slate-300 text-slate-900"
-          }`}
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle
-              className={`w-6 h-6 shrink-0 mt-0.5 ${
-                riskSummary?.risk_level === "critical" ? "text-rose-600" : "text-amber-600"
-              }`}
-            />
-            <div>
-              <div className="text-xs font-bold uppercase tracking-wider text-rose-700 flex items-center gap-1.5">
-                <Scale className="w-3.5 h-3.5" />
-                法的根拠・該当リスク自動判定（{riskSummary?.primary_law_title}）
-              </div>
-              <h3 className="text-base sm:text-lg font-extrabold mt-0.5 leading-snug">
-                {riskSummary?.statutory_alert_headline}
-              </h3>
-            </div>
-          </div>
-
-          <div className="space-y-1.5 bg-white/85 rounded-xl p-3.5 border border-rose-200/80">
-            <div className="text-xs font-bold text-slate-800">【判定根拠ファクト】</div>
-            <ul className="list-disc list-inside space-y-1 text-xs text-slate-800 leading-relaxed">
-              {riskSummary?.statutory_reasons.map((r, i) => (
-                <li key={i}>{r}</li>
-              ))}
-            </ul>
-          </div>
-
-          <div className="space-y-1.5 bg-white/85 rounded-xl p-3.5 border border-slate-200">
-            <div className="text-xs font-bold text-slate-800 flex items-center gap-1">
-              <Gavel className="w-3.5 h-3.5 text-indigo-600" />
-              推奨される構造的エスカレーション手順（私刑ではなく公的説明責任ルート）
-            </div>
-            <ol className="list-decimal list-inside space-y-1 text-xs text-slate-700 leading-relaxed">
-              {riskSummary?.recommended_actions.map((act, i) => (
-                <li key={i}>{act}</li>
-              ))}
-            </ol>
-          </div>
-        </div>
-      </div>
-
-      {/* Log New Report to School / Workplace */}
-      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6">
-        <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 mb-3">
-          <Plus className="w-5 h-5 text-teal-600" />
-          {dict.orgUnitName}への相談・報告履歴を記録（放置タイマー起点登録）
-        </h3>
-
-        <form onSubmit={handleAddReport} className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">報告日時</label>
-              <input
-                type="datetime-local"
-                value={reportedAt}
-                onChange={(e) => setReportedAt(e.target.value)}
-                required
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">報告先（役職・担当者）</label>
-              <input
-                type="text"
-                required
-                value={reportedTo}
-                onChange={(e) => setReportedTo(e.target.value)}
-                placeholder={dict.orgRecipientPlaceholder}
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">報告手段</label>
-              <input
-                type="text"
-                value={reportMethod}
-                onChange={(e) => setReportMethod(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">相手方の対応ステータス</label>
-              <select
-                value={responseStatus}
-                onChange={(e) => setResponseStatus(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white"
-              >
-                {Object.entries(RESPONSE_STATUS_META).map(([key, meta]) => (
-                  <option key={key} value={key}>
-                    {meta.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                申し入れた事実および要請事項
-              </label>
-              <textarea
-                rows={2}
-                required
-                value={reportSummary}
-                onChange={(e) => setReportSummary(e.target.value)}
-                placeholder="何を伝え、どのような安全配慮・事実確認を求めたかを記録"
-                className="w-full rounded-xl border border-slate-300 p-2.5 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                学校・職場側の回答内容（「様子を見ましょう」等の発言を正確に記録）
-              </label>
-              <textarea
-                rows={2}
-                value={responseNote}
-                onChange={(e) => setResponseNote(e.target.value)}
-                placeholder="相手方の実際の返答・対応の有無を記録"
-                className="w-full rounded-xl border border-slate-300 p-2.5 text-sm"
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold shadow-sm transition"
+    <div className="max-w-2xl mx-auto space-y-6">
+      {/* 1. Gentle Amber Elapsed Days Card */}
+      <section className="bg-white rounded-3xl border border-[#E6ECEA] shadow-[0_4px_24px_rgba(42,111,104,0.05)] p-6 sm:p-7 space-y-4">
+        {hasUnresolved ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <span
+              data-testid="gentle-days-badge"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#FEF7EA] border border-[#F3DEC0] text-[#9A6700] text-sm sm:text-base font-bold"
             >
-              <Send className="w-4 h-4" />
-              {saving ? "記録中..." : "報告・対応履歴を刻印する"}
-            </button>
+              <Clock className="w-4 h-4 shrink-0" />
+              {dict.consultedQuestion} {elapsedDays}日 経っています
+            </span>
           </div>
-        </form>
-      </section>
+        ) : (
+          <p className="text-sm text-slate-600">
+            まだ{dict.orgShortName}への相談メモはありません（または対応済みです）。
+          </p>
+        )}
 
-      {/* Organization Report History List */}
-      <section className="space-y-3">
-        <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-          <Building2 className="w-5 h-5 text-slate-700" />
-          記録済み組織報告・対応ステータス履歴（全 {reports.length} 件）
-        </h3>
+        <p className="text-sm text-slate-600 leading-relaxed">
+          相談しても「様子を見ましょう」のままで改善しないときは、ひとりで抱え込まず、これまでの記録をまとめたレポートを校長先生や教育委員会・専門窓口へ渡すことができます。
+        </p>
 
-        <div className="space-y-3">
-          {reports.map((rep) => {
-            const st = RESPONSE_STATUS_META[rep.response_status] || {
-              label: rep.response_status,
-              colorClass: "bg-slate-100 text-slate-800 border-slate-300",
-              isUnresolved: false,
-            };
-            const elapsedDays = Math.max(
-              0,
-              Math.floor(
-                (Date.now() - new Date(rep.reported_at_iso).getTime()) / (1000 * 86400)
-              )
-            );
+        {/* Collapsible Consultation Log & Entry */}
+        <div className="pt-1">
+          <button
+            type="button"
+            onClick={() => setShowConsultForm((v) => !v)}
+            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#2A6F68] hover:underline"
+          >
+            {showConsultForm ? (
+              <ChevronUp className="w-4 h-4" />
+            ) : (
+              <ChevronDown className="w-4 h-4" />
+            )}
+            {dict.orgShortName}へ相談した日や返事をメモ・確認する（{reports.length}件）
+          </button>
 
-            return (
-              <div
-                key={rep.id}
-                className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-bold text-slate-900">
-                      報告先: {rep.reported_to}
-                    </span>
-                    <span className="text-xs text-slate-500 bg-slate-100 px-2 py-0.5 rounded">
-                      {rep.reported_at_iso.slice(0, 16).replace("T", " ")}（{rep.report_method}）
-                    </span>
-                    {st.isUnresolved && (
-                      <span className="text-xs font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
-                        報告から {elapsedDays}日 経過中
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${st.colorClass}`}>
-                      {st.label}
-                    </span>
-                    <select
-                      aria-label="対応ステータス変更"
-                      disabled={updatingId === rep.id}
-                      value={rep.response_status}
-                      onChange={(e) => handleQuickStatusUpdate(rep, e.target.value)}
-                      className="text-xs rounded-lg border border-slate-300 px-2 py-1 bg-slate-50 font-semibold"
-                    >
-                      {Object.entries(RESPONSE_STATUS_META).map(([k, m]) => (
-                        <option key={k} value={k}>
-                          変更: {m.label}
-                        </option>
-                      ))}
-                    </select>
-                    {updatingId === rep.id && (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-slate-500" />
-                    )}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                  <div className="bg-slate-50 rounded-xl p-3 border border-slate-200">
-                    <div className="font-bold text-slate-700 mb-1">【報告・要請内容】</div>
-                    <p className="text-slate-800 leading-relaxed">{rep.report_summary}</p>
-                  </div>
+          {showConsultForm && (
+            <div className="mt-4 space-y-4 pt-3 border-t border-[#EEF2F1]">
+              {reports.map((rep) => {
+                const st = RESPONSE_STATUS_META[rep.response_status];
+                return (
                   <div
-                    className={`rounded-xl p-3 border ${
-                      st.isUnresolved
-                        ? "bg-rose-50/60 border-rose-200"
-                        : "bg-emerald-50/60 border-emerald-200"
-                    }`}
+                    key={rep.id}
+                    className="rounded-2xl bg-[#FAF9F6] border border-[#E6ECEA] p-4 space-y-2 text-sm"
                   >
-                    <div className="font-bold text-slate-700 mb-1">【組織側の回答・対応状況】</div>
-                    <p className="text-slate-800 leading-relaxed">
-                      {rep.response_note || "（具体的な回答・措置記録なし）"}
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-[#334155]">
+                        {rep.reported_at_iso.slice(0, 10)} ・ {rep.reported_to}
+                      </span>
+                      <select
+                        value={rep.response_status}
+                        onChange={(e) => handleStatusChange(rep, e.target.value)}
+                        className="rounded-xl border border-[#D4DFDC] bg-white px-2.5 py-1 text-xs font-medium text-[#334155]"
+                      >
+                        {Object.entries(RESPONSE_STATUS_META).map(([k, m]) => (
+                          <option key={k} value={k}>
+                            {m.friendlyLabel}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">{rep.report_summary}</p>
+                    {rep.response_note && (
+                      <p className="text-xs text-[#9A6700] bg-[#FEF7EA]/70 px-3 py-2 rounded-xl">
+                        返事メモ：{rep.response_note}
+                      </p>
+                    )}
+                    {st && <span className="sr-only">{st.friendlyLabel}</span>}
                   </div>
-                </div>
+                );
+              })}
 
-                <div className="text-[11px] font-mono text-slate-400">
-                  監査ハッシュ SHA-256: {rep.record_hash}
+              {/* Simple form to add a consultation record */}
+              <form
+                onSubmit={handleAddConsult}
+                className="rounded-2xl bg-[#F8FAF9] border border-[#E4ECEA] p-4 space-y-3"
+              >
+                <div className="text-xs font-bold text-[#334155]">
+                  ＋ 新しく相談した記録を追加する
                 </div>
-              </div>
-            );
-          })}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="datetime-local"
+                    value={reportedAt}
+                    onChange={(e) => setReportedAt(e.target.value)}
+                    className="rounded-xl border border-[#D4DFDC] bg-white px-3 py-2 text-xs text-[#334155]"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={reportedTo}
+                    onChange={(e) => setReportedTo(e.target.value)}
+                    placeholder={dict.consultRecipientPlaceholder}
+                    className="rounded-xl border border-[#D4DFDC] bg-white px-3 py-2 text-xs text-[#334155]"
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  required
+                  value={reportSummary}
+                  onChange={(e) => setReportSummary(e.target.value)}
+                  placeholder="伝えた内容（例：トイレでの出来事を連絡帳で伝え、見守りをお願いした）"
+                  className="w-full rounded-xl border border-[#D4DFDC] bg-white p-2.5 text-xs text-[#334155]"
+                />
+                <input
+                  type="text"
+                  value={responseNote}
+                  onChange={(e) => setResponseNote(e.target.value)}
+                  placeholder="先生の返事（例：「しばらく様子を見ます」と言われた）"
+                  className="w-full rounded-xl border border-[#D4DFDC] bg-white px-3 py-2 text-xs text-[#334155]"
+                />
+                <button
+                  type="submit"
+                  disabled={savingConsult}
+                  className="px-4 py-2 rounded-xl bg-[#2A6F68] hover:bg-[#215B55] text-white text-xs font-bold transition"
+                >
+                  {savingConsult ? "保存中..." : "相談メモを残す"}
+                </button>
+              </form>
+            </div>
+          )}
         </div>
       </section>
+
+      {/* 2. Big Primary Button: Create Official A4 Report */}
+      <section className="bg-white rounded-3xl border border-[#E6ECEA] shadow-[0_4px_24px_rgba(42,111,104,0.05)] p-6 sm:p-8 space-y-4">
+        <div className="space-y-1.5">
+          <h2 className="text-base sm:text-lg font-bold text-[#334155]">
+            紙やPDFにまとめて相談する
+          </h2>
+          <p className="text-sm text-slate-500 leading-relaxed">
+            {dict.reportButtonSub}（全 {records.length} 件の記録を自動で整理します）。
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowOfficialReport(true)}
+          data-testid="open-a4-report-btn"
+          className="w-full py-5 px-6 rounded-2xl bg-[#2A6F68] hover:bg-[#215B55] text-white text-base sm:text-lg font-bold shadow-sm flex items-center justify-center gap-3 transition"
+        >
+          <FileText className="w-5 h-5 shrink-0" />
+          <span>{dict.reportButtonTitle}</span>
+        </button>
+      </section>
+
+      {/* 3. Trusted Share Link Card */}
+      <section className="bg-white rounded-3xl border border-[#E6ECEA] shadow-[0_4px_24px_rgba(42,111,104,0.05)] p-6 sm:p-8 space-y-4">
+        <div className="space-y-1.5">
+          <h2 className="text-base sm:text-lg font-bold text-[#334155]">
+            離れた家族や専門家にだけ見せる
+          </h2>
+          <p className="text-sm text-slate-500 leading-relaxed">
+            専用リンクを知っている相手だけが、内容を書き換えられない安全な画面で確認できます。
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowShareBox((v) => !v)}
+          data-testid="toggle-share-box-btn"
+          className="w-full py-4 px-5 rounded-2xl bg-[#F2F6F5] hover:bg-[#E5EEEC] text-[#2A6F68] text-sm sm:text-base font-bold flex items-center justify-center gap-2.5 transition"
+        >
+          <Share2 className="w-4 h-4 shrink-0" />
+          <span>信頼できる人（教育委員会・弁護士など）だけに共有リンクをつくる</span>
+        </button>
+
+        {(showShareBox || activeShares.length > 0) && (
+          <div className="pt-2 space-y-4">
+            {showShareBox && (
+              <form
+                onSubmit={handleCreateShare}
+                className="flex flex-col sm:flex-row gap-2.5 bg-[#F8FAF9] p-3.5 rounded-2xl border border-[#E4ECEA]"
+              >
+                <input
+                  type="text"
+                  value={recipientLabel}
+                  onChange={(e) => setRecipientLabel(e.target.value)}
+                  placeholder="渡す相手（例：教育委員会の担当者様、弁護士の先生）"
+                  className="flex-1 rounded-xl border border-[#D4DFDC] bg-white px-3.5 py-2.5 text-sm text-[#334155]"
+                />
+                <button
+                  type="submit"
+                  disabled={creatingToken}
+                  className="px-5 py-2.5 rounded-xl bg-[#2A6F68] hover:bg-[#215B55] text-white text-sm font-bold shrink-0 transition"
+                >
+                  {creatingToken ? "作成中..." : "リンクをつくる"}
+                </button>
+              </form>
+            )}
+
+            {activeShares.length > 0 && (
+              <div className="space-y-2.5">
+                {activeShares.map((sh) => (
+                  <div
+                    key={sh.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#FAF9F6] border border-[#E6ECEA] px-4 py-3 text-xs sm:text-sm"
+                  >
+                    <span className="font-medium text-[#334155] truncate max-w-[240px]">
+                      {sh.recipient_label}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => copyUrl(sh)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border border-[#D4DFDC] hover:bg-slate-50 text-xs font-bold text-[#334155]"
+                      >
+                        {copiedId === sh.id ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-[#2A6F68]" />
+                            コピーしました
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            リンクをコピー
+                          </>
+                        )}
+                      </button>
+                      <Link
+                        href={`/share/${sh.token}`}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#EDF5F4] hover:bg-[#DFECEA] text-xs font-bold text-[#2A6F68]"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        画面を見る
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await revokeShareToken(sh.id);
+                          onSharesUpdated();
+                        }}
+                        title="このリンクを無効にする"
+                        className="p-1.5 text-slate-400 hover:text-slate-600 rounded-full"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Subtle Gentle Benchmark Accordion at the Bottom */}
+      <div className="px-2">
+        <button
+          type="button"
+          onClick={() => setShowSafeGuide((v) => !v)}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-[#2A6F68]"
+        >
+          <HeartHandshake className="w-4 h-4 text-[#2A6F68]" />
+          <span>安心できる学校・職場の対応めやす（2日以内のチーム対応）</span>
+          {showSafeGuide ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+        </button>
+
+        {showSafeGuide && (
+          <div className="mt-3 rounded-2xl bg-white border border-[#E6ECEA] p-4 space-y-2.5 text-xs text-slate-600 leading-relaxed">
+            <p>
+              誠実な学校や職場では、相談から<strong>48時間（2日）以内</strong>に担任や上司ひとりではなく複数人のチームで事実確認と安全確保に動きます。
+            </p>
+            {safeOrgs.slice(0, 2).map((org) => (
+              <div key={org.id} className="rounded-xl bg-[#F8FAF9] p-3 border border-[#EBF1F0]">
+                <div className="font-bold text-[#2A6F68]">
+                  モデル例：{org.org_name}（平均初期対応 {org.avg_initial_response_hours}時間）
+                </div>
+                <div className="text-slate-500 mt-0.5">{org.public_pledge}</div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

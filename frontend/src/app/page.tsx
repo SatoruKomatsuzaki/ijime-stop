@@ -1,25 +1,21 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle,
-  Award,
   Briefcase,
-  CheckCircle2,
-  DatabaseBackup,
+  Check,
   EyeOff,
-  FileSpreadsheet,
+  FileText,
   GraduationCap,
   Mic,
-  ShieldCheck,
-  Sparkles,
+  MoreHorizontal,
+  PenLine,
+  RotateCcw,
 } from "lucide-react";
 import CamouflageStudyApp from "@/components/CamouflageStudyApp";
-import EscalationReport from "@/components/EscalationReport";
 import EvidenceVault from "@/components/EvidenceVault";
 import IijimeLogo from "@/components/IijimeLogo";
 import InactionTracker from "@/components/InactionTracker";
-import SafeIndexView from "@/components/SafeIndexView";
 import SentryEngine from "@/components/SentryEngine";
 import {
   CertifiedOrganization,
@@ -36,15 +32,17 @@ import {
   StatutoryRiskSummary,
   verifyEvidenceChain,
 } from "@/lib/api";
-import { DOMAIN_CONFIG, DomainMode } from "@/lib/domainConfig";
+import { DomainMode } from "@/lib/domainConfig";
 
-type ActiveTab = "vault" | "sentry" | "inaction" | "report" | "safe-index";
+type MainTab = "record" | "voice" | "consult";
 
 export default function HomePage() {
   const [mode, setMode] = useState<DomainMode>("school");
-  const [activeTab, setActiveTab] = useState<ActiveTab>("inaction");
+  // Default initial screen is immediately Tab 1: 【記録する】
+  const [activeTab, setActiveTab] = useState<MainTab>("record");
   const [camouflageActive, setCamouflageActive] = useState<boolean>(false);
   const [sentryRunning, setSentryRunning] = useState<boolean>(false);
+  const [menuOpen, setMenuOpen] = useState<boolean>(false);
 
   const [records, setRecords] = useState<EvidenceRecord[]>([]);
   const [orgReports, setOrgReports] = useState<OrganizationReport[]>([]);
@@ -54,19 +52,19 @@ export default function HomePage() {
   const [safeOrgs, setSafeOrgs] = useState<CertifiedOrganization[]>([]);
 
   const [seeding, setSeeding] = useState<boolean>(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [apiError, setApiError] = useState<string | null>(null);
+  const [gentleToast, setGentleToast] = useState<string | null>(null);
+
+  const menuRef = useRef<HTMLDivElement | null>(null);
 
   const showToast = (msg: string) => {
-    setToastMessage(msg);
+    setGentleToast(msg);
     window.setTimeout(() => {
-      setToastMessage((curr) => (curr === msg ? null : curr));
-    }, 4500);
+      setGentleToast((curr) => (curr === msg ? null : curr));
+    }, 3500);
   };
 
   const refreshAllData = useCallback(async (targetMode: DomainMode) => {
     try {
-      setApiError(null);
       const [ev, reps, risk, chain, shares, orgs] = await Promise.all([
         fetchEvidence(targetMode),
         fetchOrgReports(targetMode),
@@ -81,12 +79,8 @@ export default function HomePage() {
       setChainVerification(chain);
       setShareTokens(shares);
       setSafeOrgs(orgs);
-    } catch (err: unknown) {
-      setApiError(
-        err instanceof Error
-          ? err.message
-          : "バックエンドAPI (http://localhost:8001) への接続に失敗しました。"
-      );
+    } catch {
+      // Keep UI calm if offline momentarily
     }
   }, []);
 
@@ -94,7 +88,7 @@ export default function HomePage() {
     refreshAllData(mode);
   }, [mode, refreshAllData]);
 
-  // Global Escape key shortcut for instant School iPad Camouflage Mode toggle
+  // Escape key shortcut for instant Camouflage Mode toggle
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -105,24 +99,43 @@ export default function HomePage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  // Close dropdown menu when clicking outside
+  useEffect(() => {
+    const onClickOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onClickOutside);
+    return () => document.removeEventListener("mousedown", onClickOutside);
+  }, []);
+
   const handleSeedDemo = async () => {
     setSeeding(true);
+    setMenuOpen(false);
     try {
-      const res = await seedDemoData();
+      await seedDemoData();
       await refreshAllData(mode);
-      showToast(res.message);
-    } catch (err: unknown) {
-      setApiError(err instanceof Error ? err.message : "デモデータ投入に失敗しました。");
+      showToast("サンプルの記録データを読み込みました");
     } finally {
       setSeeding(false);
     }
   };
 
-  const dict = DOMAIN_CONFIG[mode];
+  const toggleDomainMode = (nextMode: DomainMode) => {
+    setMode(nextMode);
+    setMenuOpen(false);
+    showToast(nextMode === "school" ? "学校モードに切り替えました" : "職場モードに切り替えました");
+  };
+
+  const unresolvedDays =
+    (riskSummary?.unresolved_report_count ?? 0) > 0
+      ? Math.max(0, Math.floor(riskSummary?.inaction_days_float ?? 0))
+      : null;
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50">
-      {/* School iPad Stealth Camouflage Overlay (StudyNote) */}
+    <div className="min-h-screen flex flex-col bg-[#FAF9F6] text-[#334155]">
+      {/* Stealth Camouflage Mode (StudyNote) */}
       {camouflageActive && (
         <CamouflageStudyApp
           onExitCamouflage={() => setCamouflageActive(false)}
@@ -130,296 +143,195 @@ export default function HomePage() {
         />
       )}
 
-      {/* Main Sticky Header */}
+      {/* Clean Minimal Header: Logo + Hide Button + Menu ONLY */}
       <header
         onDoubleClick={() => setCamouflageActive(true)}
-        className="no-print sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 shadow-sm"
+        className="no-print sticky top-0 z-30 bg-[#FAF9F6]/95 backdrop-blur border-b border-[#E6ECEA]"
       >
-        <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          {/* Custom SVG Brand Logo "iijime" */}
-          <IijimeLogo />
+        <div className="max-w-3xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <IijimeLogo />
+            {mode === "workplace" && (
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#EDF5F4] text-[#2A6F68]">
+                職場モード
+              </span>
+            )}
+          </div>
 
-          {/* Right Controls: Mode Switcher + Demo Seed + Stealth Camouflage */}
-          <div className="flex flex-wrap items-center gap-2">
-            {/* School / Workplace Mode Switcher */}
-            <div
-              role="group"
-              aria-label="利用モード切替"
-              className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200"
-            >
-              <button
-                type="button"
-                data-testid="mode-school-btn"
-                onClick={() => setMode("school")}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                  mode === "school"
-                    ? "bg-white text-teal-900 shadow-sm border border-teal-200"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                <GraduationCap className="w-3.5 h-3.5 text-teal-600" />
-                School いじめモード
-              </button>
-              <button
-                type="button"
-                data-testid="mode-workplace-btn"
-                onClick={() => setMode("workplace")}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                  mode === "workplace"
-                    ? "bg-white text-indigo-900 shadow-sm border border-indigo-200"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                <Briefcase className="w-3.5 h-3.5 text-indigo-600" />
-                Workplace 職場モード
-              </button>
-            </div>
-
-            {/* One-Click Demo Data Seed / Reset */}
-            <button
-              type="button"
-              onClick={handleSeedDemo}
-              disabled={seeding}
-              data-testid="seed-demo-btn"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-300 text-xs font-bold transition"
-            >
-              <DatabaseBackup className="w-3.5 h-3.5 text-amber-700" />
-              {seeding ? "投入中..." : "サンプル事案データ投入／リセット"}
-            </button>
-
-            {/* School iPad Camouflage Mode Button */}
+          <div className="flex items-center gap-2">
+            {/* Stealth Hide Button */}
             <button
               type="button"
               onClick={() => setCamouflageActive(true)}
               data-testid="camouflage-toggle-btn"
-              title="周囲に覗かれた際に一瞬で学習タイマー＆漢字ノートへ偽装します（Escキー / ヘッダー2回タップ対応）"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-extrabold shadow-sm transition"
+              title="勉強タイマー画面にすぐ切り替えます（Escキーでも切替できます）"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#EDF5F4] hover:bg-[#DFECEA] text-[#2A6F68] text-sm font-bold transition"
             >
-              <EyeOff className="w-3.5 h-3.5" />
-              ステルス偽装 (Esc)
+              <EyeOff className="w-4 h-4" />
+              <span>かくす</span>
             </button>
-          </div>
-        </div>
 
-        {/* Sub-banner: Anti-Vigilante Ethical Policy + Active Legal Context */}
-        <div className="bg-slate-900 text-slate-200 text-[11px] py-1.5 px-4">
-          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 rounded bg-teal-500/20 text-teal-300 font-bold border border-teal-500/30">
-                {dict.badgeLabel}
-              </span>
-              <span className="text-slate-300 hidden md:inline">{dict.legalFrameworkSummary}</span>
-            </div>
-            <div className="text-amber-300 font-semibold">
-              ※ SNS私刑・個人情報一般公開機能ゼロ ｜ 改ざん不能証拠と公的説明責任レポートに特化
+            {/* Clean Menu Dropdown (Mode Switch + Demo Data) */}
+            <div ref={menuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setMenuOpen((v) => !v)}
+                data-testid="header-menu-btn"
+                aria-label="メニュー"
+                className="inline-flex items-center gap-1 px-3.5 py-2 rounded-full bg-white border border-[#DCE5E3] hover:bg-slate-50 text-sm font-medium text-[#334155] transition"
+              >
+                <MoreHorizontal className="w-4 h-4" />
+                <span className="hidden sm:inline text-xs font-semibold">メニュー</span>
+              </button>
+
+              {menuOpen && (
+                <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-white border border-[#E2EAE8] shadow-lg p-2 z-50 space-y-1">
+                  <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-400">
+                    モード切り替え
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleDomainMode("school")}
+                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+                      mode === "school"
+                        ? "bg-[#EDF5F4] text-[#2A6F68] font-bold"
+                        : "text-[#334155] hover:bg-slate-50"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <GraduationCap className="w-4 h-4" />
+                      学校モード（いじめ記録）
+                    </span>
+                    {mode === "school" && <Check className="w-4 h-4" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => toggleDomainMode("workplace")}
+                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+                      mode === "workplace"
+                        ? "bg-[#EDF5F4] text-[#2A6F68] font-bold"
+                        : "text-[#334155] hover:bg-slate-50"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Briefcase className="w-4 h-4" />
+                      職場モード（ハラスメント）
+                    </span>
+                    {mode === "workplace" && <Check className="w-4 h-4" />}
+                  </button>
+
+                  <div className="my-1 border-t border-[#EEF2F1]" />
+
+                  <button
+                    type="button"
+                    onClick={handleSeedDemo}
+                    disabled={seeding}
+                    data-testid="seed-demo-btn"
+                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50 transition"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
+                    <span>{seeding ? "読み込み中..." : "サンプルデータを読み込む"}</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
       </header>
 
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div
-          data-testid="toast-banner"
-          className="no-print max-w-7xl mx-auto w-full px-4 pt-3"
-        >
-          <div className="rounded-xl bg-emerald-900 text-white px-4 py-2.5 text-xs font-bold flex items-center gap-2 shadow">
-            <Sparkles className="w-4 h-4 text-emerald-300 shrink-0" />
-            <span>{toastMessage}</span>
+      {/* Gentle Toast */}
+      {gentleToast && (
+        <div className="no-print max-w-2xl mx-auto w-full px-4 pt-4">
+          <div className="rounded-2xl bg-[#EDF5F4] border border-[#CFE3E0] text-[#2A6F68] px-4 py-2.5 text-sm font-semibold text-center">
+            {gentleToast}
           </div>
         </div>
       )}
 
-      {/* Backend Connection Error */}
-      {apiError && (
-        <div className="no-print max-w-7xl mx-auto w-full px-4 pt-3">
-          <div className="rounded-xl bg-rose-100 border border-rose-300 text-rose-900 px-4 py-3 text-xs font-bold">
-            API通信エラー: {apiError}
-          </div>
-        </div>
-      )}
-
-      {/* Top Executive KPI Cards + Feature Navigation Tabs */}
-      <div className="no-print max-w-7xl mx-auto w-full px-4 pt-5 space-y-4">
-        {/* 4 Summary Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <button
-            type="button"
-            onClick={() => setActiveTab("inaction")}
-            className="text-left bg-white hover:bg-rose-50/40 rounded-2xl border border-rose-200 p-4 shadow-sm transition"
-          >
-            <div className="flex items-center justify-between text-xs font-bold text-rose-700">
-              <span>組織の不作為（放置経過）</span>
-              <AlertTriangle className="w-4 h-4 text-rose-600" />
-            </div>
-            <div className="text-2xl font-extrabold text-rose-700 mt-1 font-mono">
-              {riskSummary ? `${riskSummary.inaction_days_float} 日間` : "—"}
-            </div>
-            <div className="text-[11px] text-slate-600 mt-0.5 truncate">
-              未解決相談 {riskSummary?.unresolved_report_count ?? 0}件 ・ 別室/欠席{" "}
-              {(riskSummary?.separate_room_count ?? 0) + (riskSummary?.absent_count ?? 0)}件
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("vault")}
-            className="text-left bg-white hover:bg-teal-50/40 rounded-2xl border border-slate-200 p-4 shadow-sm transition"
-          >
-            <div className="flex items-center justify-between text-xs font-bold text-teal-800">
-              <span>Evidence Vault ハッシュ鎖</span>
-              <ShieldCheck className="w-4 h-4 text-teal-600" />
-            </div>
-            <div className="text-2xl font-extrabold text-slate-900 mt-1">
-              全 {records.length} ブロック
-            </div>
-            <div className="text-[11px] text-emerald-700 font-semibold mt-0.5 flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              {chainVerification?.valid !== false ? "Tamper-Check Passed" : "要検証"}（友人証言{" "}
-              {riskSummary?.witness_evidence_count ?? 0}件）
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("sentry")}
-            className="text-left bg-white hover:bg-sky-50/40 rounded-2xl border border-slate-200 p-4 shadow-sm transition"
-          >
-            <div className="flex items-center justify-between text-xs font-bold text-sky-800">
-              <span>Sentry 60秒RAMリングバッファ</span>
-              <Mic className="w-4 h-4 text-sky-600" />
-            </div>
-            <div className="text-2xl font-extrabold text-slate-900 mt-1">
-              {sentryRunning ? "ループ監視中" : "即時起動可能"}
-            </div>
-            <div className="text-[11px] text-slate-500 mt-0.5">
-              クラウド常時送信ゼロ・異常音量/SOSロック
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("report")}
-            className="text-left bg-white hover:bg-indigo-50/40 rounded-2xl border border-slate-200 p-4 shadow-sm transition"
-          >
-            <div className="flex items-center justify-between text-xs font-bold text-indigo-800">
-              <span>公的機関向けA4報告書・限定共有</span>
-              <FileSpreadsheet className="w-4 h-4 text-indigo-600" />
-            </div>
-            <div className="text-2xl font-extrabold text-slate-900 mt-1">
-              即時出力可能
-            </div>
-            <div className="text-[11px] text-slate-500 mt-0.5">
-              発行済トークン {shareTokens.filter((s) => !s.is_revoked).length}件 ・ A4印刷最適化
-            </div>
-          </button>
-        </div>
-
-        {/* Navigation Tabs */}
+      {/* Clean 3-Tab Navigation */}
+      <div className="no-print max-w-2xl mx-auto w-full px-4 pt-6 pb-2">
         <nav
-          aria-label="コア機能ナビゲーション"
-          className="flex flex-wrap gap-2 border-b border-slate-200 pb-3"
+          aria-label="メインメニュー"
+          className="grid grid-cols-3 gap-2 p-1.5 rounded-2xl bg-[#EEF3F2]"
         >
           <button
             type="button"
-            data-testid="tab-inaction"
-            onClick={() => setActiveTab("inaction")}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition ${
-              activeTab === "inaction"
-                ? "bg-rose-600 text-white shadow-sm"
-                : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-100"
+            data-testid="tab-record"
+            onClick={() => setActiveTab("record")}
+            className={`py-3 px-2 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 transition ${
+              activeTab === "record"
+                ? "bg-white text-[#2A6F68] shadow-sm"
+                : "text-slate-600 hover:text-[#334155]"
             }`}
           >
-            <AlertTriangle className="w-4 h-4" />
-            1. 放置日数カウンター＆法的警告
+            <PenLine className="w-4 h-4 shrink-0" />
+            <span>記録する</span>
           </button>
 
           <button
             type="button"
-            data-testid="tab-sentry"
-            onClick={() => setActiveTab("sentry")}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition ${
-              activeTab === "sentry"
-                ? "bg-slate-900 text-white shadow-sm"
-                : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-100"
+            data-testid="tab-voice"
+            onClick={() => setActiveTab("voice")}
+            className={`py-3 px-2 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 transition ${
+              activeTab === "voice"
+                ? "bg-white text-[#2A6F68] shadow-sm"
+                : "text-slate-600 hover:text-[#334155]"
             }`}
           >
-            <Mic className="w-4 h-4 text-teal-400" />
-            2. Sentry Engine（60秒RAM録音）
+            <Mic className="w-4 h-4 shrink-0" />
+            <span>音声で守る</span>
             {sentryRunning && (
-              <span className="w-2 h-2 rounded-full bg-teal-400 animate-ping" />
+              <span className="w-2 h-2 rounded-full bg-[#2A6F68] animate-pulse" />
             )}
           </button>
 
           <button
             type="button"
-            data-testid="tab-vault"
-            onClick={() => setActiveTab("vault")}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition ${
-              activeTab === "vault"
-                ? "bg-teal-700 text-white shadow-sm"
-                : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-100"
+            data-testid="tab-consult"
+            onClick={() => setActiveTab("consult")}
+            className={`py-3 px-2 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 transition ${
+              activeTab === "consult"
+                ? "bg-white text-[#2A6F68] shadow-sm"
+                : "text-slate-600 hover:text-[#334155]"
             }`}
           >
-            <ShieldCheck className="w-4 h-4" />
-            3. Evidence Vault（5W1H＆ハッシュ検証）
-          </button>
-
-          <button
-            type="button"
-            data-testid="tab-report"
-            onClick={() => setActiveTab("report")}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition ${
-              activeTab === "report"
-                ? "bg-indigo-700 text-white shadow-sm"
-                : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-100"
-            }`}
-          >
-            <FileSpreadsheet className="w-4 h-4" />
-            4. 客観エスカレーション報告書（A4/共有）
-          </button>
-
-          <button
-            type="button"
-            data-testid="tab-safe-index"
-            onClick={() => setActiveTab("safe-index")}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition ${
-              activeTab === "safe-index"
-                ? "bg-emerald-700 text-white shadow-sm"
-                : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-100"
-            }`}
-          >
-            <Award className="w-4 h-4" />
-            5. Safe Campus / Workplace 認証
+            <FileText className="w-4 h-4 shrink-0" />
+            <span>まとめる・相談</span>
           </button>
         </nav>
+
+        {/* Subtle Amber Elapsed Days Pill above Record/Voice tabs (non-intimidating, clickable) */}
+        {unresolvedDays !== null && unresolvedDays > 0 && activeTab !== "consult" && (
+          <div className="mt-4 flex justify-center">
+            <button
+              type="button"
+              onClick={() => setActiveTab("consult")}
+              className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#FEF7EA] border border-[#F3DEC0] text-[#9A6700] text-xs font-semibold hover:bg-[#FDF0D5] transition"
+            >
+              <span>
+                {mode === "school" ? "学校" : "窓口"}へ相談してから {unresolvedDays}日 経っています
+              </span>
+              <span className="underline">レポートにまとめる →</span>
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl mx-auto w-full px-4 py-5">
-        {/* Keep SentryEngine mounted so 60s RAM Ring Buffer persists across tabs & Camouflage Mode */}
-        <div className={activeTab === "sentry" ? "block" : "hidden"}>
+      {/* Main Single-Column Spacious Content */}
+      <main className="flex-1 w-full px-4 py-5 pb-16">
+        {/* Keep Voice Guard mounted so 1-minute memory loop continues across tabs & stealth mode */}
+        <div className={activeTab === "voice" ? "block" : "hidden"}>
           <SentryEngine
             mode={mode}
             onRunningChange={setSentryRunning}
             onEvidenceLocked={async () => {
               await refreshAllData(mode);
-              showToast("Sentry音声証跡をSHA-256ハッシュチェーンに永久ロック保存しました。");
             }}
           />
         </div>
 
-        {activeTab === "inaction" && (
-          <InactionTracker
-            mode={mode}
-            reports={orgReports}
-            riskSummary={riskSummary}
-            onChanged={() => refreshAllData(mode)}
-            onJumpToReportTab={() => setActiveTab("report")}
-          />
-        )}
-
-        {activeTab === "vault" && (
+        {activeTab === "record" && (
           <EvidenceVault
             mode={mode}
             records={records}
@@ -427,38 +339,20 @@ export default function HomePage() {
           />
         )}
 
-        {activeTab === "report" && (
-          <EscalationReport
+        {activeTab === "consult" && (
+          <InactionTracker
             mode={mode}
             records={records}
             reports={orgReports}
             riskSummary={riskSummary}
             chainVerification={chainVerification}
             shareTokens={shareTokens}
+            safeOrgs={safeOrgs}
+            onChanged={() => refreshAllData(mode)}
             onSharesUpdated={() => fetchShareTokens(mode).then(setShareTokens)}
           />
         )}
-
-        {activeTab === "safe-index" && (
-          <SafeIndexView
-            mode={mode}
-            organizations={safeOrgs}
-            riskSummary={riskSummary}
-          />
-        )}
       </main>
-
-      {/* Footer */}
-      <footer className="no-print bg-white border-t border-slate-200 py-4 px-4 mt-8">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-          <div>
-            <strong>iijime (iijime Stop / SafeNote Sentry)</strong> — Open-Source Structural Anti-Bullying & Anti-Harassment Platform
-          </div>
-          <div>
-            Frontend: Port 3001 ／ Backend API: Port 8001 ／ SHA-256 Tamper-Evident Vault
-          </div>
-        </div>
-      </footer>
     </div>
   );
 }
