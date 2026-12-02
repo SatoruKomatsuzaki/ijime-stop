@@ -8,6 +8,7 @@ from typing import List, Optional
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ai_structurer import structure_free_text
@@ -24,8 +25,12 @@ from auth import (
 from database import SessionLocal, ensure_schema_up_to_date, get_db
 from models import (
     CertifiedOrganization,
+    CommunityNote,
     EvidenceRecord,
+    NoteVote,
     OrganizationReport,
+    School,
+    SchoolOfficialAction,
     ShareToken,
     User,
 )
@@ -37,17 +42,34 @@ from schemas import (
     CertifiedOrganizationOut,
     ChainBlockCheck,
     ChainVerificationOut,
+    CommunityNoteCreate,
+    CommunityNoteOut,
+    CommunityNoteVoteRequest,
     DevLoginRequest,
     EvidenceRecordOut,
     GoogleLoginRequest,
     OrganizationReportCreate,
     OrganizationReportOut,
     OrganizationReportStatusUpdate,
+    SchoolBaseOut,
+    SchoolDetailOut,
+    SchoolListItemOut,
+    SchoolOfficialActionCreate,
+    SchoolOfficialActionOut,
+    SchoolTelemetrySummaryOut,
     SharedBundleOut,
     ShareTokenCreate,
     ShareTokenOut,
     StatutoryRiskSummary,
     UserOut,
+    UserSettingsUpdate,
+)
+from school_transparency import (
+    aggregate_school_telemetry,
+    recompute_note_bridging_status,
+    seed_schools_and_transparency_if_empty,
+    sync_user_school_telemetry,
+    validate_community_note_body,
 )
 import security
 from seed import seed_certified_organizations_if_empty, seed_demo_data_for_user
@@ -63,6 +85,7 @@ async def lifespan(app: FastAPI):
     db = SessionLocal()
     try:
         seed_certified_organizations_if_empty(db)
+        seed_schools_and_transparency_if_empty(db)
     finally:
         db.close()
     yield
@@ -392,6 +415,28 @@ def get_me(current_user: User = Depends(get_current_user)):
     return current_user
 
 
+@app.patch("/api/auth/me/settings", response_model=UserOut)
+def update_my_settings(
+    payload: UserSettingsUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    seed_schools_and_transparency_if_empty(db)
+    clean_code = (payload.school_code or "").strip() or None
+    if clean_code is not None:
+        school = db.query(School).filter(School.school_code == clean_code).first()
+        if not school:
+            raise HTTPException(status_code=404, detail="指定された学校コードが見つかりません。")
+
+    current_user.school_code = clean_code
+    current_user.telemetry_opt_in = bool(payload.telemetry_opt_in)
+    db.commit()
+    db.refresh(current_user)
+
+    sync_user_school_telemetry(db, current_user)
+    return current_user
+
+
 # ==============================================================================
 # AUTHENTICATED & STRICTLY USER-ISOLATED ENDPOINTS
 # ==============================================================================
@@ -417,6 +462,7 @@ def reset_and_seed_demo_for_current_user(
     db: Session = Depends(get_db),
 ):
     result = seed_demo_data_for_user(db, current_user.id)
+    sync_user_school_telemetry(db, current_user)
     return {
         "message": "あなたのアカウント領域にサンプルデータを読み込みました。",
         **result,
@@ -535,6 +581,7 @@ async def create_evidence(
     db.add(new_rec)
     db.commit()
     db.refresh(new_rec)
+    sync_user_school_telemetry(db, current_user)
     return new_rec
 
 
@@ -694,6 +741,7 @@ def create_org_report(
     db.add(rep)
     db.commit()
     db.refresh(rep)
+    sync_user_school_telemetry(db, current_user)
     return rep
 
 
@@ -728,6 +776,7 @@ def update_org_report_status(
     )
     db.commit()
     db.refresh(rep)
+    sync_user_school_telemetry(db, current_user)
     return rep
 
 
@@ -814,6 +863,236 @@ def list_safe_index_organizations(
         .order_by(CertifiedOrganization.avg_initial_response_hours.asc())
         .all()
     )
+
+
+# ==============================================================================
+# SCHOOL TRANSPARENCY INDEX & COMMUNITY NOTES BRIDGING AUDIT ENDPOINTS
+# ==============================================================================
+@app.get("/api/schools", response_model=List[SchoolListItemOut])
+def search_schools(
+    q: str = Query(default="", max_length=120),
+    school_type: str = Query(default="", max_length=40),
+    prefecture: str = Query(default="", max_length=40),
+    db: Session = Depends(get_db),
+):
+    seed_schools_and_transparency_if_empty(db)
+    query = db.query(School)
+
+    clean_q = q.strip()
+    if clean_q:
+        like_pat = f"%{clean_q}%"
+        query = query.filter(
+            or_(
+                School.name.like(like_pat),
+                School.municipality.like(like_pat),
+                School.prefecture.like(like_pat),
+                School.school_code.like(like_pat),
+            )
+        )
+    if school_type.strip():
+        query = query.filter(School.school_type == school_type.strip())
+    if prefecture.strip():
+        query = query.filter(School.prefecture == prefecture.strip())
+
+    schools = query.order_by(School.prefecture.asc(), School.school_code.asc()).all()
+    results: List[SchoolListItemOut] = []
+
+    for s in schools:
+        telem = aggregate_school_telemetry(db, s.school_code)
+        action_cnt = (
+            db.query(SchoolOfficialAction)
+            .filter(
+                SchoolOfficialAction.school_code == s.school_code,
+                SchoolOfficialAction.is_verified.is_(True),
+            )
+            .count()
+        )
+        pub_note_cnt = (
+            db.query(CommunityNote)
+            .filter(
+                CommunityNote.school_code == s.school_code,
+                CommunityNote.status == "published",
+            )
+            .count()
+        )
+        results.append(
+            SchoolListItemOut(
+                school=SchoolBaseOut.model_validate(s),
+                telemetry=SchoolTelemetrySummaryOut(**telem),
+                official_action_count=action_cnt,
+                published_note_count=pub_note_cnt,
+            )
+        )
+    return results
+
+
+@app.get("/api/schools/{school_code}", response_model=SchoolDetailOut)
+def get_school_transparency_detail(school_code: str, db: Session = Depends(get_db)):
+    seed_schools_and_transparency_if_empty(db)
+    school = db.query(School).filter(School.school_code == school_code.strip()).first()
+    if not school:
+        raise HTTPException(status_code=404, detail="指定された学校が見つかりません。")
+
+    telem = aggregate_school_telemetry(db, school.school_code)
+    official_actions = (
+        db.query(SchoolOfficialAction)
+        .filter(
+            SchoolOfficialAction.school_code == school.school_code,
+            SchoolOfficialAction.is_verified.is_(True),
+        )
+        .order_by(SchoolOfficialAction.published_at_iso.desc())
+        .all()
+    )
+    published_notes = (
+        db.query(CommunityNote)
+        .filter(
+            CommunityNote.school_code == school.school_code,
+            CommunityNote.status == "published",
+        )
+        .order_by(CommunityNote.bridging_score.desc(), CommunityNote.id.desc())
+        .all()
+    )
+
+    return SchoolDetailOut(
+        school=SchoolBaseOut.model_validate(school),
+        telemetry=SchoolTelemetrySummaryOut(**telem),
+        official_actions=official_actions,
+        published_notes=published_notes,
+    )
+
+
+@app.get("/api/schools/{school_code}/pending-notes", response_model=List[CommunityNoteOut])
+def list_pending_community_notes(
+    school_code: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _ = current_user
+    school = db.query(School).filter(School.school_code == school_code.strip()).first()
+    if not school:
+        raise HTTPException(status_code=404, detail="指定された学校が見つかりません。")
+
+    return (
+        db.query(CommunityNote)
+        .filter(
+            CommunityNote.school_code == school.school_code,
+            CommunityNote.status == "pending",
+        )
+        .order_by(CommunityNote.id.desc())
+        .all()
+    )
+
+
+@app.post("/api/schools/{school_code}/notes", response_model=CommunityNoteOut)
+def create_community_note(
+    school_code: str,
+    payload: CommunityNoteCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    school = db.query(School).filter(School.school_code == school_code.strip()).first()
+    if not school:
+        raise HTTPException(status_code=404, detail="指定された学校が見つかりません。")
+
+    clean_body = validate_community_note_body(payload.note_body)
+    now_iso = datetime.now(JST).replace(microsecond=0).isoformat()
+
+    note = CommunityNote(
+        school_code=school.school_code,
+        author_user_id=current_user.id,
+        author_stance=payload.author_stance,
+        note_body=clean_body,
+        status="pending",
+        bridging_score=0.0,
+        parent_helpful_count=0,
+        educator_helpful_count=0,
+        not_helpful_count=0,
+        created_at_iso=now_iso,
+    )
+    db.add(note)
+    db.commit()
+    db.refresh(note)
+    return note
+
+
+@app.post(
+    "/api/schools/{school_code}/notes/{note_id}/vote",
+    response_model=CommunityNoteOut,
+)
+def vote_community_note(
+    school_code: str,
+    note_id: int,
+    payload: CommunityNoteVoteRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    note = (
+        db.query(CommunityNote)
+        .filter(
+            CommunityNote.id == note_id,
+            CommunityNote.school_code == school_code.strip(),
+        )
+        .first()
+    )
+    if not note:
+        raise HTTPException(status_code=404, detail="対象のコミュニティノートが見つかりません。")
+
+    now_iso = datetime.now(JST).replace(microsecond=0).isoformat()
+    existing_vote = (
+        db.query(NoteVote)
+        .filter(
+            NoteVote.note_id == note.id,
+            NoteVote.voter_user_id == current_user.id,
+        )
+        .first()
+    )
+    if existing_vote:
+        existing_vote.vote = payload.vote
+        existing_vote.stance = payload.stance
+        existing_vote.created_at_iso = now_iso
+    else:
+        db.add(
+            NoteVote(
+                note_id=note.id,
+                voter_user_id=current_user.id,
+                stance=payload.stance,
+                vote=payload.vote,
+                created_at_iso=now_iso,
+            )
+        )
+    db.flush()
+    return recompute_note_bridging_status(db, note)
+
+
+@app.post(
+    "/api/schools/{school_code}/official-actions",
+    response_model=SchoolOfficialActionOut,
+)
+def create_school_official_action(
+    school_code: str,
+    payload: SchoolOfficialActionCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _ = current_user
+    school = db.query(School).filter(School.school_code == school_code.strip()).first()
+    if not school:
+        raise HTTPException(status_code=404, detail="指定された学校が見つかりません。")
+
+    clean_body = validate_community_note_body(payload.action_body)
+    now_iso = datetime.now(JST).replace(microsecond=0).isoformat()
+    action = SchoolOfficialAction(
+        school_code=school.school_code,
+        title=payload.title.strip(),
+        action_body=clean_body,
+        department_name=payload.department_name.strip() or "学校いじめ対策委員会",
+        published_at_iso=now_iso,
+        is_verified=True,
+    )
+    db.add(action)
+    db.commit()
+    db.refresh(action)
+    return action
 
 
 # ==============================================================================

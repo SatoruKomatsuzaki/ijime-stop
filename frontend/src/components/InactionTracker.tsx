@@ -3,8 +3,10 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import {
+  Building2,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Clock,
   Copy,
@@ -441,6 +443,21 @@ export default function InactionTracker({
             ))}
           </div>
         )}
+      </div>
+
+      {/* Link to School Transparency Index (/schools) */}
+      <div className="pt-1">
+        <Link
+          href="/schools"
+          data-testid="consult-schools-index-link"
+          className="flex items-center justify-between gap-3 rounded-3xl bg-white hover:bg-[#FAFDFC] border border-[#E6ECEA] hover:border-[#BFD9D5] px-5 py-4 text-xs sm:text-sm font-bold text-[#2A6F68] transition shadow-[0_2px_12px_rgba(15,23,42,0.02)]"
+        >
+          <span className="flex items-center gap-2.5">
+            <Building2 className="w-4 h-4 shrink-0" />
+            <span>学校ごとの対応スピード・公式アクションを見る（安心できる学校インデックス）</span>
+          </span>
+          <ChevronRight className="w-4 h-4 shrink-0 text-slate-400" />
+        </Link>
       </div>
     </div>
   );

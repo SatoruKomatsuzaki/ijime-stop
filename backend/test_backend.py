@@ -226,6 +226,159 @@ class MultiUserIsolationAndSecurityTest(unittest.TestCase):
             self.assertTrue(stripped)
             self.assertNotIn(b"GPS_HOME_SECRET", cleaned)
 
+    def test_school_k_anonymity_and_bridging_notes(self):
+        with TestClient(app) as client:
+            # Public search works without authentication
+            list_res = client.get("/api/schools?q=世田谷")
+            self.assertEqual(list_res.status_code, 200)
+            self.assertGreaterEqual(len(list_res.json()), 1)
+
+            # ==================================================================
+            # TEST 1: k-Anonymity Lock (<3 households locked, 3rd unlocks!)
+            # School 2310002000519 starts with 1 seeded household -> locked
+            # ==================================================================
+            target_school = "2310002000519"
+            d1 = client.get(f"/api/schools/{target_school}").json()
+            self.assertTrue(d1["telemetry"]["is_locked"])
+            self.assertIsNone(d1["telemetry"]["median_lead_time_hours"])
+
+            # Household #2 opts in and records a school consultation -> total = 2 households (MUST STAY LOCKED!)
+            h2_token = client.post(
+                "/api/auth/dev-login",
+                json={"email": "hh2@example.local", "name": "世帯2"},
+            ).json()["access_token"]
+            h2_headers = {"Authorization": f"Bearer {h2_token}"}
+
+            opt2 = client.patch(
+                "/api/auth/me/settings",
+                headers=h2_headers,
+                json={"school_code": target_school, "telemetry_opt_in": True},
+            )
+            self.assertEqual(opt2.status_code, 200)
+
+            # Even if Household #2 submits 2 reports, it is still only 2 distinct households!
+            for _ in range(2):
+                client.post(
+                    "/api/org-reports",
+                    headers=h2_headers,
+                    json={
+                        "domain_mode": "school",
+                        "reported_at_iso": "2026-12-01T09:00:00+09:00",
+                        "reported_to": "担任",
+                        "report_method": "電話",
+                        "report_summary": "相談テスト",
+                        "response_status": "guided",
+                        "response_note": "当日面談実施",
+                    },
+                )
+
+            d2 = client.get(f"/api/schools/{target_school}").json()
+            self.assertTrue(d2["telemetry"]["is_locked"], "2 households must remain k-anonymity locked")
+            self.assertIsNone(d2["telemetry"]["within_48h_rate"])
+
+            # Household #3 opts in and records a school consultation -> 3rd independent household UNLOCKS!
+            h3_token = client.post(
+                "/api/auth/dev-login",
+                json={"email": "hh3@example.local", "name": "世帯3"},
+            ).json()["access_token"]
+            h3_headers = {"Authorization": f"Bearer {h3_token}"}
+
+            client.patch(
+                "/api/auth/me/settings",
+                headers=h3_headers,
+                json={"school_code": target_school, "telemetry_opt_in": True},
+            )
+            client.post(
+                "/api/org-reports",
+                headers=h3_headers,
+                json={
+                    "domain_mode": "school",
+                    "reported_at_iso": "2026-12-01T10:00:00+09:00",
+                    "reported_to": "学年主任",
+                    "report_method": "面談",
+                    "report_summary": "相談テスト3",
+                    "response_status": "escalated",
+                    "response_note": "対策委員会共有",
+                },
+            )
+
+            d3 = client.get(f"/api/schools/{target_school}").json()
+            self.assertFalse(d3["telemetry"]["is_locked"], "3rd household must unlock telemetry")
+            self.assertEqual(d3["telemetry"]["household_count"], 3)
+            self.assertIsNotNone(d3["telemetry"]["median_lead_time_hours"])
+            self.assertIsNotNone(d3["telemetry"]["within_48h_rate"])
+
+            # ==================================================================
+            # TEST 2: Bridging Consensus (One-sided votes stay pending; cross-stance publishes)
+            # ==================================================================
+            note_school = "1311201000142"
+
+            # Reject slander or personal phone numbers
+            bad_note = client.post(
+                f"/api/schools/{note_school}/notes",
+                headers=h2_headers,
+                json={
+                    "author_stance": "parent",
+                    "note_body": "連絡先は 090-1234-5678 です。直接電話してください。",
+                },
+            )
+            self.assertEqual(bad_note.status_code, 400)
+
+            # Create valid institutional Community Note
+            note_res = client.post(
+                f"/api/schools/{note_school}/notes",
+                headers=h2_headers,
+                json={
+                    "author_stance": "parent",
+                    "note_body": "教頭先生宛てに書面で相談すると、翌営業日までにスクールカウンセラー同席の面談枠を設定してもらえました。",
+                },
+            )
+            self.assertEqual(note_res.status_code, 200)
+            note_id = note_res.json()["id"]
+            self.assertEqual(note_res.json()["status"], "pending")
+
+            # Three separate PARENT-stance users vote 'helpful' (one-sided!)
+            for idx in range(1, 4):
+                p_tok = client.post(
+                    "/api/auth/dev-login",
+                    json={"email": f"parent_voter_{idx}@example.local", "name": f"保護者投票{idx}"},
+                ).json()["access_token"]
+                v_res = client.post(
+                    f"/api/schools/{note_school}/notes/{note_id}/vote",
+                    headers={"Authorization": f"Bearer {p_tok}"},
+                    json={"vote": "helpful", "stance": "parent"},
+                )
+                self.assertEqual(v_res.status_code, 200)
+                self.assertEqual(
+                    v_res.json()["status"],
+                    "pending",
+                    "One-sided parent-only votes must NOT publish note",
+                )
+
+            # Verify public school detail still does NOT expose this pending note
+            pub_before = client.get(f"/api/schools/{note_school}").json()
+            pub_ids_before = [n["id"] for n in pub_before["published_notes"]]
+            self.assertNotIn(note_id, pub_ids_before)
+
+            # Now an EDUCATOR / THIRD-PARTY voter also rates it 'helpful' -> Cross-perspective Bridging achieved!
+            edu_tok = client.post(
+                "/api/auth/dev-login",
+                json={"email": "educator_reviewer@example.local", "name": "第三者評価員"},
+            ).json()["access_token"]
+            bridge_res = client.post(
+                f"/api/schools/{note_school}/notes/{note_id}/vote",
+                headers={"Authorization": f"Bearer {edu_tok}"},
+                json={"vote": "helpful", "stance": "educator_or_third_party"},
+            )
+            self.assertEqual(bridge_res.status_code, 200)
+            self.assertEqual(bridge_res.json()["status"], "published")
+            self.assertGreaterEqual(bridge_res.json()["bridging_score"], 1.0)
+
+            # Verify public school detail NOW includes the Bridging-approved note!
+            pub_after = client.get(f"/api/schools/{note_school}").json()
+            pub_ids_after = [n["id"] for n in pub_after["published_notes"]]
+            self.assertIn(note_id, pub_ids_after)
+
 
 if __name__ == "__main__":
     unittest.main()

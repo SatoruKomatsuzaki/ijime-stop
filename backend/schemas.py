@@ -8,8 +8,15 @@ class UserOut(BaseModel):
     name: str
     picture: Optional[str] = None
     created_at: str
+    school_code: Optional[str] = None
+    telemetry_opt_in: bool = False
 
     model_config = {"from_attributes": True}
+
+
+class UserSettingsUpdate(BaseModel):
+    school_code: Optional[str] = Field(default=None, max_length=20)
+    telemetry_opt_in: bool = False
 
 
 class GoogleLoginRequest(BaseModel):
@@ -199,3 +206,91 @@ class AIStructureResponse(BaseModel):
     subjective_note: str
     attendance_status: str
     engine_used: str
+
+
+# ==============================================================================
+# School Transparency Index & Bridging Community Notes Schemas
+# ==============================================================================
+class SchoolBaseOut(BaseModel):
+    school_code: str
+    name: str
+    prefecture: str
+    municipality: str
+    school_type: str
+    official_bullying_cases: int
+    official_resolution_rate: float
+    official_truancy_rate: float
+
+    model_config = {"from_attributes": True}
+
+
+class SchoolTelemetrySummaryOut(BaseModel):
+    is_locked: bool
+    k_threshold: int
+    lock_message: Optional[str] = None
+    household_count: Optional[int] = None
+    median_lead_time_hours: Optional[float] = None
+    within_48h_rate: Optional[float] = None
+    separate_or_absent_rate: Optional[float] = None
+    safe_campus_tier: str
+    safe_campus_label: str
+
+
+class SchoolListItemOut(BaseModel):
+    school: SchoolBaseOut
+    telemetry: SchoolTelemetrySummaryOut
+    official_action_count: int
+    published_note_count: int
+
+
+class SchoolOfficialActionCreate(BaseModel):
+    title: str = Field(..., min_length=4, max_length=200)
+    action_body: str = Field(..., min_length=10, max_length=2000)
+    department_name: str = Field(default="学校いじめ対策委員会", max_length=120)
+
+
+class SchoolOfficialActionOut(BaseModel):
+    id: int
+    school_code: str
+    title: str
+    action_body: str
+    department_name: str
+    published_at_iso: str
+    is_verified: bool
+
+    model_config = {"from_attributes": True}
+
+
+class CommunityNoteCreate(BaseModel):
+    author_stance: str = Field(
+        default="parent", pattern="^(parent|educator_or_third_party)$"
+    )
+    note_body: str = Field(..., min_length=10, max_length=1200)
+
+
+class CommunityNoteVoteRequest(BaseModel):
+    vote: str = Field(..., pattern="^(helpful|not_helpful)$")
+    stance: str = Field(..., pattern="^(parent|educator_or_third_party)$")
+
+
+class CommunityNoteOut(BaseModel):
+    id: int
+    school_code: str
+    author_stance: str
+    note_body: str
+    status: str
+    bridging_score: float
+    parent_helpful_count: int
+    educator_helpful_count: int
+    not_helpful_count: int
+    created_at_iso: str
+
+    model_config = {"from_attributes": True}
+
+
+class SchoolDetailOut(BaseModel):
+    school: SchoolBaseOut
+    telemetry: SchoolTelemetrySummaryOut
+    official_actions: List[SchoolOfficialActionOut]
+    published_notes: List[CommunityNoteOut]
+

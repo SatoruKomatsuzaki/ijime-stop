@@ -23,8 +23,8 @@ Base = declarative_base()
 
 def ensure_schema_up_to_date() -> None:
     """
-    Create tables and safely rebuild pre-authentication MVP tables if an older
-    local SQLite database without `user_id` columns is detected.
+    Safely migrate existing SQLite tables (e.g., adding `school_code` and
+    `telemetry_opt_in` to `users`) and create all new tables idempotently.
     """
     inspector = inspect(engine)
     existing_tables = set(inspector.get_table_names())
@@ -42,6 +42,16 @@ def ensure_schema_up_to_date() -> None:
             conn.execute(text("DROP TABLE IF EXISTS share_tokens"))
             conn.execute(text("DROP TABLE IF EXISTS organization_reports"))
             conn.execute(text("DROP TABLE IF EXISTS evidence_records"))
+
+    if "users" in existing_tables:
+        user_cols = {c["name"] for c in inspector.get_columns("users")}
+        with engine.begin() as conn:
+            if "school_code" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN school_code VARCHAR(20)"))
+            if "telemetry_opt_in" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN telemetry_opt_in BOOLEAN NOT NULL DEFAULT 0")
+                )
 
     Base.metadata.create_all(bind=engine)
 

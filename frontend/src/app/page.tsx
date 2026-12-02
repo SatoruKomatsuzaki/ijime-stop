@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import {
   Briefcase,
+  Building2,
   Check,
   EyeOff,
   FileText,
@@ -12,12 +14,14 @@ import {
   MoreHorizontal,
   PenLine,
   RotateCcw,
+  Settings,
 } from "lucide-react";
 import CamouflageStudyApp from "@/components/CamouflageStudyApp";
 import EvidenceVault from "@/components/EvidenceVault";
 import IijimeLogo from "@/components/IijimeLogo";
 import InactionTracker from "@/components/InactionTracker";
 import LoginScreen from "@/components/LoginScreen";
+import SchoolSettingsModal from "@/components/SchoolSettingsModal";
 import SentryEngine from "@/components/SentryEngine";
 import {
   AuthUser,
@@ -51,6 +55,7 @@ export default function HomePage() {
   const [camouflageActive, setCamouflageActive] = useState<boolean>(false);
   const [sentryRunning, setSentryRunning] = useState<boolean>(false);
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false);
 
   const [records, setRecords] = useState<EvidenceRecord[]>([]);
   const [orgReports, setOrgReports] = useState<OrganizationReport[]>([]);
@@ -209,6 +214,18 @@ export default function HomePage() {
         />
       )}
 
+      {/* Optional School Affiliation & Anonymous Telemetry Opt-in Modal */}
+      {settingsModalOpen && (
+        <SchoolSettingsModal
+          user={currentUser}
+          onClose={() => setSettingsModalOpen(false)}
+          onUpdated={(u) => {
+            setCurrentUser(u);
+            showToast("学校・匿名協力の設定を更新しました");
+          }}
+        />
+      )}
+
       {/* Clean Minimal Header: Logo + Hide Button + Menu */}
       <header
         onDoubleClick={() => setCamouflageActive(true)}
@@ -300,6 +317,32 @@ export default function HomePage() {
                   </button>
 
                   <div className="my-1 border-t border-[#EEF2F1]" />
+
+                  <Link
+                    href="/schools"
+                    onClick={() => setMenuOpen(false)}
+                    data-testid="menu-schools-link"
+                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold text-[#2A6F68] hover:bg-[#EDF5F4] transition"
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>安心できる学校インデックス</span>
+                  </Link>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setSettingsModalOpen(true);
+                    }}
+                    data-testid="menu-school-settings-btn"
+                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50 transition"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-slate-400" />
+                    <span>
+                      学校・匿名統計の設定
+                      {currentUser.telemetry_opt_in ? "（協力オン）" : ""}
+                    </span>
+                  </button>
 
                   <button
                     type="button"

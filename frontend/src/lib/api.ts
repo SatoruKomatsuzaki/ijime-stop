@@ -11,6 +11,8 @@ export interface AuthUser {
   name: string;
   picture: string | null;
   created_at: string;
+  school_code: string | null;
+  telemetry_opt_in: boolean;
 }
 
 export interface AuthTokenResponse {
@@ -243,6 +245,18 @@ export async function fetchCurrentUser(): Promise<AuthUser> {
   return handleJson(res);
 }
 
+export async function updateMySettings(payload: {
+  school_code: string | null;
+  telemetry_opt_in: boolean;
+}): Promise<AuthUser> {
+  const res = await authFetch(`${API_BASE_URL}/api/auth/me/settings`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleJson(res);
+}
+
 // =====================================================================
 // Protected Attachment Blob Loader & Public Share File URL
 // =====================================================================
@@ -404,5 +418,131 @@ export async function structureMemoWithAI(payload: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+  return handleJson(res);
+}
+
+// =====================================================================
+// School Transparency Index & Bridging Community Notes APIs
+// =====================================================================
+export interface SchoolBase {
+  school_code: string;
+  name: string;
+  prefecture: string;
+  municipality: string;
+  school_type: string;
+  official_bullying_cases: number;
+  official_resolution_rate: number;
+  official_truancy_rate: number;
+}
+
+export interface SchoolTelemetrySummary {
+  is_locked: boolean;
+  k_threshold: number;
+  lock_message: string | null;
+  household_count: number | null;
+  median_lead_time_hours: number | null;
+  within_48h_rate: number | null;
+  separate_or_absent_rate: number | null;
+  safe_campus_tier: "Platinum" | "Gold" | "Verified" | "NeedsImprovement" | "Locked" | string;
+  safe_campus_label: string;
+}
+
+export interface SchoolListItem {
+  school: SchoolBase;
+  telemetry: SchoolTelemetrySummary;
+  official_action_count: number;
+  published_note_count: number;
+}
+
+export interface SchoolOfficialAction {
+  id: number;
+  school_code: string;
+  title: string;
+  action_body: string;
+  department_name: string;
+  published_at_iso: string;
+  is_verified: boolean;
+}
+
+export interface CommunityNote {
+  id: number;
+  school_code: string;
+  author_stance: "parent" | "educator_or_third_party";
+  note_body: string;
+  status: "pending" | "published";
+  bridging_score: number;
+  parent_helpful_count: number;
+  educator_helpful_count: number;
+  not_helpful_count: number;
+  created_at_iso: string;
+}
+
+export interface SchoolDetail {
+  school: SchoolBase;
+  telemetry: SchoolTelemetrySummary;
+  official_actions: SchoolOfficialAction[];
+  published_notes: CommunityNote[];
+}
+
+export async function searchSchools(params?: {
+  q?: string;
+  school_type?: string;
+  prefecture?: string;
+}): Promise<SchoolListItem[]> {
+  const sp = new URLSearchParams();
+  if (params?.q) sp.set("q", params.q);
+  if (params?.school_type) sp.set("school_type", params.school_type);
+  if (params?.prefecture) sp.set("prefecture", params.prefecture);
+  const qs = sp.toString();
+  const res = await fetch(`${API_BASE_URL}/api/schools${qs ? `?${qs}` : ""}`, {
+    cache: "no-store",
+  });
+  return handleJson(res);
+}
+
+export async function fetchSchoolDetail(schoolCode: string): Promise<SchoolDetail> {
+  const res = await fetch(
+    `${API_BASE_URL}/api/schools/${encodeURIComponent(schoolCode)}`,
+    { cache: "no-store" }
+  );
+  return handleJson(res);
+}
+
+export async function fetchPendingNotes(schoolCode: string): Promise<CommunityNote[]> {
+  const res = await authFetch(
+    `${API_BASE_URL}/api/schools/${encodeURIComponent(schoolCode)}/pending-notes`,
+    { cache: "no-store" }
+  );
+  return handleJson(res);
+}
+
+export async function createCommunityNote(
+  schoolCode: string,
+  payload: { author_stance: "parent" | "educator_or_third_party"; note_body: string }
+): Promise<CommunityNote> {
+  const res = await authFetch(
+    `${API_BASE_URL}/api/schools/${encodeURIComponent(schoolCode)}/notes`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleJson(res);
+}
+
+export async function voteCommunityNote(
+  schoolCode: string,
+  noteId: number,
+  payload: { vote: "helpful" | "not_helpful"; stance: "parent" | "educator_or_third_party" }
+): Promise<CommunityNote> {
+  const res = await authFetch(
+    `${API_BASE_URL}/api/schools/${encodeURIComponent(schoolCode)}/notes/${noteId}/vote`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
   return handleJson(res);
 }
